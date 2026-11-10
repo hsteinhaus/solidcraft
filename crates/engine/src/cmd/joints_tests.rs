@@ -3128,3 +3128,42 @@ fn a_circle_on_the_second_placement_of_a_part_is_that_placements() {
     assert!(near(Vec3::new(m[3][0], m[3][1], m[3][2]), Vec3::new(0.0, 0.0, 3.0)), "{o:?} {m:?}");
     assert!((m[2][2].abs() - 1.0).abs() < 1e-9, "{m:?}");
 }
+
+/// A joint that moves the geometry it is placed against never settles: a design placed twice,
+/// a plate of the design sketched on the second placement's top (it goes where that placement
+/// goes), the first placement held on the plate, and the second joined to the plate 5 mm off
+/// (the plate goes with it). The parts stay where the joints last settled, and the joint is a
+/// conflict.
+#[test]
+fn a_joint_that_moves_what_it_is_placed_against_is_a_conflict_and_moves_nothing() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-unsettled-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cell.solidcraft");
+    let mut cell = Session::default();
+    run(&mut cell, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Cell"}));
+    run(&mut cell, "file.save", json!({"path": path}));
+    let mut s = Session::default();
+    let first = run(&mut s, "component.insert_design", json!({"path": path}))["occurrence"].clone();
+    let second = run(&mut s, "component.insert_design", json!({"path": path, "reuse": true, "translate": [50, 0, 0]}))["occurrence"].clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    // Nothing grounded: the joints place both from the design's own plate.
+    for o in [&first, &second] {
+        run(&mut s, "occurrence.ground", json!({"occurrence": o, "grounded": false}));
+    }
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [55, 5, 10]}, "name": "OnTop", "project_edges": false}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-30, -30], "p1": [30, 30]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "OnTop", "distance": 2, "operation": "new", "body_name": "Plate"}));
+    let plate = solidcraft_kernel::measure(&s.world_state().unwrap().body("Plate").unwrap().body).unwrap().centroid;
+    let (top, bottom) = ([plate.x, plate.y, plate.z + 1.0], [plate.x, plate.y, plate.z - 1.0]);
+    let hold = json!({"type": "rigid", "name": "Hold", "a": {"occurrence": first, "face": [5, 5, 0]}, "b": {"occurrence": 0, "face": top}});
+    run(&mut s, "joint.create", hold);
+    let at = |s: &Session, o: &Value| solidcraft_doc::joints::occurrence_world(&s.doc, o.as_u64().unwrap());
+    let before = (at(&s, &first), at(&s, &second));
+    let lift = json!({"type": "rigid", "name": "Lift", "a": {"occurrence": second, "face": [55, 5, 10]}, "b": {"occurrence": 0, "face": bottom}, "offset": 5});
+    run(&mut s, "joint.create", lift);
+    assert_eq!((at(&s, &first), at(&s, &second)), before, "nothing moves");
+    let list = run(&mut s, "joint.list", json!({}));
+    assert!(list["conflicts"].as_array().unwrap().iter().any(|c| c["name"] == "Lift"), "{}", list["conflicts"]);
+}
