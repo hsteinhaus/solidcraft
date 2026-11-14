@@ -745,3 +745,18 @@ fn a_form_on_arcs_of_its_own_is_the_surface_and_does_not_close_around_an_open_fa
     assert_eq!(tube(&whole), (-1.0, 3.0));
     assert!(form::surface_on_own_arcs(&Surface::Plane { origin: [0.; 3], u_axis: [1., 0., 0.], v_axis: [0., 1., 0.] }, label, tol).is_none());
 }
+
+/// A whole-turn cone face whose box starts within the tolerance's angle short of a quarter line
+/// (a file's seam vertex 4·10⁻⁹ rad off the frame's -x axis): no turn of its frame is needed
+/// ([`form::turn_quarters`] takes the start on the line), so its form starts on that line too.
+/// From the quarter before it, the form's seam cut the face a quarter from the face's own
+/// (a McMaster standoff's countersinks read as open faces).
+#[test]
+fn a_whole_turn_within_reach_of_a_quarter_line_starts_on_it() {
+    let cone = Surface::Cone { frame: a_frame(), radius_at_origin: 1.1727, half_angle: std::f64::consts::FRAC_PI_4 };
+    let off = 4.2e-9;
+    let domain = [[-std::f64::consts::PI - off, std::f64::consts::PI - off], [0.0, 0.33]];
+    assert_eq!(form::turn_quarters(&cone, domain, 1e-6), Some(4));
+    let (_, [u, _]) = form::surface_within(&cone, domain, 1e-6).expect("a form");
+    assert_eq!(u, [-2.0, 2.0]);
+}
