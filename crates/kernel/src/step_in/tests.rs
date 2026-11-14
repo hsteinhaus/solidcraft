@@ -2895,3 +2895,49 @@ fn a_tolerant_planes_face_takes_the_planes_exact_normal() {
     // The other faces keep theirs: the bottom's outward normal is -Z.
     assert!(faces.iter().any(|f| f.plane_normal.is_some_and(|n| (n + Vec3::Z).len() < 1e-12)));
 }
+
+/// A cone frustum whose seam runs up the ruling at 180° to a top vertex 4·10⁻⁹ rad short of it
+/// (as Fusion 360 writes a McMaster standoff's countersinks): the face's box starts that far
+/// below a quarter line, within the tolerance's angle of it. Its form started a quarter early,
+/// its seam a quarter off the face's, and the face was left out ("a loop across a closed spline
+/// surface's seam without a seam edge"): the solid read as an open body.
+#[test]
+fn a_cone_seam_just_short_of_a_quarter_line_reads_closed() {
+    let (r0, r1, h, d) = (10.0f64, 15.0f64, 5.0f64, 4e-9f64);
+    let (c, s) = (d.cos(), d.sin());
+    let text = format!(
+        "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
+#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+#2=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
+#3=( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#1,'distance_accuracy_value','');
+#5=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) REPRESENTATION_CONTEXT('','3D') );
+#10=CARTESIAN_POINT('',(0.,0.,0.));#11=CARTESIAN_POINT('',(0.,0.,{h}));
+#12=DIRECTION('',(0.,0.,1.));#13=DIRECTION('',(1.,0.,0.));#14=DIRECTION('',(-1.,0.,0.));#15=DIRECTION('',(-{c},{s},0.));
+#16=AXIS2_PLACEMENT_3D('',#10,#12,#13);#17=AXIS2_PLACEMENT_3D('',#10,#12,#14);#18=AXIS2_PLACEMENT_3D('',#11,#12,#15);#19=AXIS2_PLACEMENT_3D('',#11,#12,#13);
+#20=CARTESIAN_POINT('',(-{r0},0.,0.));#21=CARTESIAN_POINT('',({x1},{y1},{h}));
+#22=VERTEX_POINT('',#20);#23=VERTEX_POINT('',#21);
+#24=CIRCLE('',#17,{r0});#25=CIRCLE('',#18,{r1});#26=VECTOR('',#27,1.);#27=DIRECTION('',({dx},{dy},{dz}));#28=LINE('',#20,#26);
+#30=EDGE_CURVE('',#22,#22,#24,.T.);#31=EDGE_CURVE('',#23,#23,#25,.T.);#32=EDGE_CURVE('',#22,#23,#28,.T.);
+#40=CONICAL_SURFACE('',#16,{r0},{a});
+#41=ORIENTED_EDGE('',*,*,#30,.T.);#42=ORIENTED_EDGE('',*,*,#32,.T.);#43=ORIENTED_EDGE('',*,*,#31,.F.);#44=ORIENTED_EDGE('',*,*,#32,.F.);
+#45=EDGE_LOOP('',(#41,#42,#43,#44));#46=FACE_OUTER_BOUND('',#45,.T.);#47=ADVANCED_FACE('',(#46),#40,.T.);
+#50=PLANE('',#16);#51=ORIENTED_EDGE('',*,*,#30,.F.);#52=EDGE_LOOP('',(#51));#53=FACE_OUTER_BOUND('',#52,.T.);#54=ADVANCED_FACE('',(#53),#50,.F.);
+#60=PLANE('',#19);#61=ORIENTED_EDGE('',*,*,#31,.T.);#62=EDGE_LOOP('',(#61));#63=FACE_OUTER_BOUND('',#62,.T.);#64=ADVANCED_FACE('',(#63),#60,.T.);
+#70=CLOSED_SHELL('',(#47,#54,#64));#71=MANIFOLD_SOLID_BREP('',#70);#72=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#16,#71),#5);
+ENDSEC;END-ISO-10303-21;
+",
+        x1 = -r1 * c,
+        y1 = r1 * s,
+        dx = (r0 - r1 * c) / (h * h + (r1 - r0) * (r1 - r0)).sqrt(),
+        dy = r1 * s / (h * h + (r1 - r0) * (r1 - r0)).sqrt(),
+        dz = h / (h * h + (r1 - r0) * (r1 - r0)).sqrt(),
+        a = ((r1 - r0) / h).atan(),
+    );
+    let imp = step_import(&text).unwrap();
+    assert!(imp.warnings.iter().all(|w| !w.contains("left out") && !w.contains("surfaces")), "{:?}", imp.warnings);
+    assert_eq!(imp.bodies.len(), 1);
+    let m = measure(&imp.bodies[0].body).unwrap();
+    let volume = std::f64::consts::PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+    assert!(rel(m.volume, volume) < 1e-6, "volume {} vs {volume}", m.volume);
+}
