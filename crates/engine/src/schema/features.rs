@@ -84,9 +84,9 @@ pub struct ExtrudeParams {
     /// whole drawn profile. The dialogs send `true`: they highlight the regions they pick.
     #[serde(default)]
     pub exact_regions: Option<bool>,
-    /// Several adjacent profiles extruded together keep each profile's sides as their own faces,
-    /// split where the profiles' shared boundaries meet the outline, as Fusion 360 does. Default:
-    /// collinear sides there are one face.
+    /// Adjacent profiles extruded together split their sides as Fusion 360 does: where the
+    /// outline passes from one profile to the next between collinear lines drawn as separate
+    /// curves, they are separate faces; pieces of one drawn line stay one face. Default: one face.
     #[serde(default)]
     pub keep_region_edges: Option<bool>,
     /// A point on a planar body face to extrude instead of a sketch profile.

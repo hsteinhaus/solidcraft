@@ -324,17 +324,31 @@ fn join_a_floor_into_a_through_hole() {
     assert!(rel(added, PI * 400.0) < 1e-3, "{added}");
 }
 
-/// Adjacent profiles extruded together with `keep_region_edges`: the outline's sides stay split
-/// where the line between the profiles meets them, as in Fusion 360; without it they are whole.
+/// `keep_region_edges`, as Fusion 360: where the outline of profiles extruded together passes
+/// from one profile to the next between collinear lines drawn apart, the side is split there.
+/// A line the boundary between the profiles ends on, or lines drawn apart within one profile,
+/// stay one face. Without it, collinear lines are always one face.
 #[test]
-fn keep_region_edges_splits_the_sides_where_profiles_meet() {
-    let build = |keep: bool| {
+fn keep_region_edges_splits_sides_where_drawn_lines_change_profile() {
+    // The rectangle x = ±10, y from -5 to 7; `split` draws its sides x = ±10 as two lines each,
+    // meeting at y = 0; `divide` adds a line across it at that height, between two profiles.
+    let build = |split: bool, divide: Option<f64>, keep: bool| {
         let mut s = Session::default();
         run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Plate"}));
-        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -5], "p1": [10, 7]}));
-        run(&mut s, "sketch.line", json!({"points": [[-10, 0], [10, 0]]}));
+        if split {
+            run(&mut s, "sketch.line", json!({"points": [[-10, -5], [10, -5], [10, 0], [10, 7], [-10, 7], [-10, 0]], "closed": true}));
+        } else {
+            run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -5], "p1": [10, 7]}));
+        }
+        if let Some(y) = divide {
+            run(&mut s, "sketch.line", json!({"points": [[-10, y], [10, y]]}));
+        }
         run(&mut s, "sketch.finish", json!({}));
-        let p = json!({"sketch": "Plate", "profiles": [{"point": [0, -2]}, {"point": [0, 3]}], "exact_regions": true, "distance": 2, "keep_region_edges": keep});
+        let picks = match divide {
+            Some(y) => json!([{"point": [0, y - 2.0]}, {"point": [0, y + 2.0]}]),
+            None => json!([{"point": [0, -2]}]),
+        };
+        let p = json!({"sketch": "Plate", "profiles": picks, "exact_regions": true, "distance": 2, "keep_region_edges": keep});
         run(&mut s, "solid.extrude", p);
         assert!(rel(volume(&mut s), 20.0 * 12.0 * 2.0) < 1e-6);
         let st = s.model.state();
@@ -343,9 +357,17 @@ fn keep_region_edges_splits_the_sides_where_profiles_meet() {
         assert!(b.validity().is_empty(), "{:?}", b.validity());
         (b.face_count(), b.edge_count(), b.vertex_count())
     };
-    assert_eq!(build(false), (6, 12, 8));
-    // The sides x = ±10 in two faces each, split by an edge at y = 0.
-    assert_eq!(build(true), (8, 18, 12));
+    for split in [false, true] {
+        for divide in [None, Some(0.0), Some(3.0)] {
+            assert_eq!(build(split, divide, false), (6, 12, 8), "split {split}, divide {divide:?}");
+        }
+    }
+    // Sides drawn in two lines that meet where one profile ends and the next begins: two faces.
+    assert_eq!(build(true, Some(0.0), true), (8, 18, 12));
+    // A boundary ending on whole sides, lines drawn apart within one profile: one face.
+    assert_eq!(build(false, Some(0.0), true), (6, 12, 8));
+    assert_eq!(build(true, None, true), (6, 12, 8));
+    assert_eq!(build(true, Some(3.0), true), (6, 12, 8));
 }
 
 /// Two spheres of one size: the join's contact test tried every pair of their finely meshed
