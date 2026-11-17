@@ -324,6 +324,30 @@ fn join_a_floor_into_a_through_hole() {
     assert!(rel(added, PI * 400.0) < 1e-3, "{added}");
 }
 
+/// Adjacent profiles extruded together with `keep_region_edges`: the outline's sides stay split
+/// where the line between the profiles meets them, as in Fusion 360; without it they are whole.
+#[test]
+fn keep_region_edges_splits_the_sides_where_profiles_meet() {
+    let build = |keep: bool| {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Plate"}));
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -5], "p1": [10, 7]}));
+        run(&mut s, "sketch.line", json!({"points": [[-10, 0], [10, 0]]}));
+        run(&mut s, "sketch.finish", json!({}));
+        let p = json!({"sketch": "Plate", "profiles": [{"point": [0, -2]}, {"point": [0, 3]}], "exact_regions": true, "distance": 2, "keep_region_edges": keep});
+        run(&mut s, "solid.extrude", p);
+        assert!(rel(volume(&mut s), 20.0 * 12.0 * 2.0) < 1e-6);
+        let st = s.model.state();
+        assert_eq!(st.bodies.len(), 1);
+        let b = &st.bodies[0].body;
+        assert!(b.validity().is_empty(), "{:?}", b.validity());
+        (b.face_count(), b.edge_count(), b.vertex_count())
+    };
+    assert_eq!(build(false), (6, 12, 8));
+    // The sides x = ±10 in two faces each, split by an edge at y = 0.
+    assert_eq!(build(true), (8, 18, 12));
+}
+
 /// Two spheres of one size: the join's contact test tried every pair of their finely meshed
 /// triangles and refused the join as too much work (#232).
 #[test]

@@ -820,6 +820,7 @@ fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, world: bool) ->
         f.edge_refs = refs;
         f.edge_names = names;
         f.face_names = face_names;
+        f.keep_region_edges = matches!(f.kind, FeatureKind::Extrude { .. }) && bool_(p, "keep_region_edges").unwrap_or(false);
     }
     s.doc_mut().name_feature_inputs(id);
     let comp = s.active_component;

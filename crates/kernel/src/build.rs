@@ -68,7 +68,7 @@ pub(crate) fn frame_ok(plane: &Plane) -> bool {
 /// Extrude each region from `start` to `end` along the plane normal (offsets in mm, `end > start`).
 pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
     let _span = solidcraft_profile::span("kernel", "extrude");
-    extrude_with(plane, regions, start, end, None)
+    extrude_with(plane, regions, start, end, None, &[])
 }
 
 /// [`extrude`] with each run of profile lines that continue one another in a straight line (a side
@@ -80,7 +80,22 @@ pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Resu
 /// flat pattern, tools) keep a face per segment.
 pub fn extrude_whole_sides(plane: &Plane, regions: &[Region2], start: f64, end: f64, one_curve: &dyn Fn(&Seg2, &Seg2) -> bool) -> Result<Vec<Body>> {
     let _span = solidcraft_profile::span("kernel", "extrude_whole_sides");
-    extrude_with(plane, regions, start, end, Some(one_curve))
+    extrude_with(plane, regions, start, end, Some(one_curve), &[])
+}
+
+/// [`extrude_whole_sides`] with collinear lines meeting at one of `splits` kept as separate side
+/// faces: where the shared boundary of adjacent profiles extruded together met the outline, as
+/// Fusion 360 keeps each profile's sides.
+pub fn extrude_whole_sides_split(
+    plane: &Plane,
+    regions: &[Region2],
+    start: f64,
+    end: f64,
+    one_curve: &dyn Fn(&Seg2, &Seg2) -> bool,
+    splits: &[Vec2],
+) -> Result<Vec<Body>> {
+    let _span = solidcraft_profile::span("kernel", "extrude_whole_sides");
+    extrude_with(plane, regions, start, end, Some(one_curve), splits)
 }
 
 /// The degree of a free-form segment (a conic or a Bézier), none for a line or an arc.
@@ -93,7 +108,14 @@ fn free_form_degree(s: &Seg2) -> Option<u8> {
     }
 }
 
-fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, one_curve: Option<&dyn Fn(&Seg2, &Seg2) -> bool>) -> Result<Vec<Body>> {
+fn extrude_with(
+    plane: &Plane,
+    regions: &[Region2],
+    start: f64,
+    end: f64,
+    one_curve: Option<&dyn Fn(&Seg2, &Seg2) -> bool>,
+    splits: &[Vec2],
+) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
         return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
     }
@@ -116,7 +138,13 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, one_cu
             // Pieces of one curve: free-form segments of one degree that the caller says are one
             // curve. Each loop starts where such a run starts, so no run wraps round its end.
             let joins = |s: &Seg2, t: &Seg2| free_form_degree(s).is_some_and(|d| free_form_degree(t) == Some(d)) && one_curve(s, t);
-            let numbered = pieces.map_loops(|l| l.merged_lines(continues_straight).starting_a_run(joins));
+            // A split point is a vertex of the profile: the meeting point, within the rounding
+            // `continues_straight` allows there.
+            let straight = |s: &Seg2, t: &Seg2| {
+                let near = 1e-9 * (s.length() + t.length());
+                continues_straight(s, t) && !splits.iter().any(|p| p.dist(s.end()) <= near || p.dist(t.start()) <= near)
+            };
+            let numbered = pieces.map_loops(|l| l.merged_lines(straight).starting_a_run(joins));
             let mut swept = crate::smlib_sweeps::region_pieces(&numbered, &pieces);
             let mut k = 0;
             for l in numbered.loops() {
