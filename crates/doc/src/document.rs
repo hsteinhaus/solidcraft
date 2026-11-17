@@ -3105,8 +3105,8 @@ pub struct Feature {
     /// placements now (or a recorded body transfer's). `None` reads the placements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_frame: Option<crate::Mat>,
-    /// An extrude of adjacent profiles splits its sides as Fusion 360 does: where the outline
-    /// passes from one profile to the next between collinear lines drawn as separate curves,
+    /// An extrude of adjacent profiles splits its sides as Fusion 360 does: where three or more
+    /// of the profiles meet on the outline between collinear lines drawn as separate curves,
     /// they are separate faces (pieces of one drawn line stay one face). Unset, one face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_region_edges: bool,

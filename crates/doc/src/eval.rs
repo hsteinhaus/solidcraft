@@ -5290,7 +5290,7 @@ fn centered_extrude(
     let one_curve = |s: &solidcore_record::Seg2, t: &solidcore_record::Seg2| {
         curves.as_ref().is_some_and(|c| c.find_free_form(s).is_some_and(|id| c.find_free_form(t).is_some_and(|other| other == id)))
     };
-    // `keep_region_edges`, as Fusion 360: where the outline passes from one profile to the next
+    // `keep_region_edges`, as Fusion 360: where three or more profiles meet on the outline
     // (`splits`), collinear lines are one side only when they are pieces of one drawn line.
     // Elsewhere, and where a piece lies on no single drawn line, they join as before.
     let one_line = |s: &solidcore_record::Seg2, t: &solidcore_record::Seg2| {

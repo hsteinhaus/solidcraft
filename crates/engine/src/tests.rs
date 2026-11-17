@@ -324,15 +324,15 @@ fn join_a_floor_into_a_through_hole() {
     assert!(rel(added, PI * 400.0) < 1e-3, "{added}");
 }
 
-/// `keep_region_edges`, as Fusion 360: where the outline of profiles extruded together passes
-/// from one profile to the next between collinear lines drawn apart, the side is split there.
-/// A line the boundary between the profiles ends on, or lines drawn apart within one profile,
-/// stay one face. Without it, collinear lines are always one face.
+/// `keep_region_edges`, as Fusion 360: where three or more profiles extruded together meet on
+/// the outline between collinear lines drawn apart, the side is split there (Stativplatte). Where
+/// only two meet (pylon's Seite), on one drawn line, or within one profile (Träger): one face.
+/// Without it, collinear lines are always one face.
 #[test]
-fn keep_region_edges_splits_sides_where_drawn_lines_change_profile() {
+fn keep_region_edges_splits_sides_where_three_profiles_meet() {
     // The rectangle x = ±10, y from -5 to 7; `split` draws its sides x = ±10 as two lines each,
-    // meeting at y = 0; `divide` adds a line across it at that height, between two profiles.
-    let build = |split: bool, divide: Option<f64>, keep: bool| {
+    // meeting at y = 0. `lines` cut it into profiles, all extruded together.
+    let build = |split: bool, lines: &[[[f64; 2]; 2]], keep: bool| {
         let mut s = Session::default();
         run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Plate"}));
         if split {
@@ -340,15 +340,11 @@ fn keep_region_edges_splits_sides_where_drawn_lines_change_profile() {
         } else {
             run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -5], "p1": [10, 7]}));
         }
-        if let Some(y) = divide {
-            run(&mut s, "sketch.line", json!({"points": [[-10, y], [10, y]]}));
+        for l in lines {
+            run(&mut s, "sketch.line", json!({"points": l}));
         }
         run(&mut s, "sketch.finish", json!({}));
-        let picks = match divide {
-            Some(y) => json!([{"point": [0, y - 2.0]}, {"point": [0, y + 2.0]}]),
-            None => json!([{"point": [0, -2]}]),
-        };
-        let p = json!({"sketch": "Plate", "profiles": picks, "exact_regions": true, "distance": 2, "keep_region_edges": keep});
+        let p = json!({"sketch": "Plate", "distance": 2, "keep_region_edges": keep});
         run(&mut s, "solid.extrude", p);
         assert!(rel(volume(&mut s), 20.0 * 12.0 * 2.0) < 1e-6);
         let st = s.model.state();
@@ -357,17 +353,22 @@ fn keep_region_edges_splits_sides_where_drawn_lines_change_profile() {
         assert!(b.validity().is_empty(), "{:?}", b.validity());
         (b.face_count(), b.edge_count(), b.vertex_count())
     };
+    let across = [[-10.0, 0.0], [10.0, 0.0]];
+    let slant = [[10.0, 0.0], [-10.0, -3.0]];
+    let cases: [&[[[f64; 2]; 2]]; 4] = [&[], &[across], &[[[-10.0, 3.0], [10.0, 3.0]]], &[across, slant]];
     for split in [false, true] {
-        for divide in [None, Some(0.0), Some(3.0)] {
-            assert_eq!(build(split, divide, false), (6, 12, 8), "split {split}, divide {divide:?}");
+        for lines in cases {
+            assert_eq!(build(split, lines, false), (6, 12, 8), "split {split}, lines {lines:?}");
         }
     }
-    // Sides drawn in two lines that meet where one profile ends and the next begins: two faces.
-    assert_eq!(build(true, Some(0.0), true), (8, 18, 12));
-    // A boundary ending on whole sides, lines drawn apart within one profile: one face.
-    assert_eq!(build(false, Some(0.0), true), (6, 12, 8));
-    assert_eq!(build(true, None, true), (6, 12, 8));
-    assert_eq!(build(true, Some(3.0), true), (6, 12, 8));
+    // Three profiles meet at (10, 0), between the two lines of the side x = 10: two faces there.
+    assert_eq!(build(true, &[across, slant], true), (7, 15, 10));
+    // ...but not on a side drawn as one line.
+    assert_eq!(build(false, &[across, slant], true), (6, 12, 8));
+    // Two profiles meeting, or lines drawn apart within one profile: one face.
+    for lines in cases.into_iter().take(3) {
+        assert_eq!(build(true, lines, true), (6, 12, 8), "lines {lines:?}");
+    }
 }
 
 /// Two spheres of one size: the join's contact test tried every pair of their finely meshed
