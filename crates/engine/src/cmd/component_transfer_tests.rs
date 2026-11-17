@@ -133,7 +133,8 @@ fn a_sketchs_pinned_link_frame_keeps_its_projections_where_they_were_made() {
     run(&mut s, "component.activate", json!({"component":0}));
     let dst = run(&mut s, "component.create", json!({"name":"Dst","grounded":false}))["occurrence"].as_u64().unwrap();
     run(&mut s, "sketch.create", json!({"plane":"XY","name":"T"}));
-    let point = run(&mut s, "sketch.project", json!({"refs":[{"sketch":"S","point":"c.center"}]}))["links"][0]["points"][0].as_str().unwrap().to_string();
+    let point =
+        run(&mut s, "sketch.project", json!({"refs":[{"sketch":"S","point":"c.center"}]}))["links"][0]["points"][0].as_str().unwrap().to_string();
     run(&mut s, "sketch.finish", json!({}));
     // pinned in place, as made: both placements at identity
     run(&mut s, "sketch.edit", json!({"sketch":"T","link_frames":{"Src":[[1,0,0,0],[0,1,0,0],[0,0,1,0]]}}));
@@ -829,4 +830,30 @@ fn a_strict_parameter_check_takes_the_frame_parameters() {
     run(&mut s, "timeline.redefine", json!({"feature":"E","command":"solid.extrude","params":{"sketch":"S","distance":6,"profile_frame":pin}}));
     run(&mut s, "solid.revolve", json!({"sketch":"S","axis":"y","profile_frame":pin}));
     run(&mut s, "solid.sweep", json!({"sketch":"S","path_sketch":"P","path":["up"],"operation":"new","profile_frame":pin}));
+}
+
+/// A sketch, and an offset plane, on a face of a placement pinned as they were made
+/// (`link_frames`) stay where they were made when the placement moves after, as their links
+/// do; an unpinned sketch on the same face follows the placement.
+#[test]
+fn a_sketch_on_a_face_of_a_pinned_placement_stays_when_the_placement_moves() {
+    let mut s = Session::default();
+    let part = run(&mut s, "component.create", json!({"name":"Part","grounded":false}));
+    run(&mut s, "solid.box", json!({"length":20,"width":20,"height":10,"body_name":"Block"}));
+    run(&mut s, "component.activate", json!({"component":0}));
+    let pin = json!({"Part:1":[[1,0,0,0],[0,1,0,0],[0,0,1,0]]});
+    let top = json!({"face":[10,10,10]});
+    let pinned = run(&mut s, "sketch.create", json!({"plane":top,"name":"Pinned","link_frames":pin}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.finish", json!({}));
+    let free = run(&mut s, "sketch.create", json!({"plane":top,"name":"Free"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "construct.plane.offset", json!({"base":top,"offset":"5 mm","name":"Above","link_frames":pin}));
+    run(&mut s, "occurrence.move", json!({"occurrence":part["occurrence"],"translate":[0,0,30],"capture":true}));
+    let state = s.model.state();
+    let z = |id: u64| state.sketch(id).unwrap().plane.origin.z;
+    assert!((z(pinned) - 10.0).abs() < 1e-9, "pinned sketch moved: {}", z(pinned));
+    assert!((z(free) - 40.0).abs() < 1e-9, "unpinned sketch stayed: {}", z(free));
+    let above = state.construct.iter().find(|c| c.name == "Above").unwrap();
+    let solidcraft_doc::construct::ConstructGeom::Plane(plane) = &above.geom else { panic!("{:?}", above.geom) };
+    assert!((plane.origin.z - 15.0).abs() < 1e-9, "pinned plane moved: {plane:?}");
 }

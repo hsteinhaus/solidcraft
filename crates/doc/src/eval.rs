@@ -7585,6 +7585,7 @@ fn eval_feature(
         | FeatureKind::Align { .. }
         | FeatureKind::Remove { .. } => more::eval(doc, vals, f, st, warning),
         FeatureKind::Sketch { plane, sketch } => {
+            let plane = &*pinned_face_plane(doc, f, plane);
             let anchor = crate::face_anchor::plane_face_anchor(plane);
             let fst = match anchor {
                 Some(anchor) => crate::state_in_face_anchor_frame(doc, st, anchor, f.component)?,
@@ -7845,6 +7846,7 @@ fn eval_feature(
             Ok(())
         }
         FeatureKind::ConstructionPlane { plane } => {
+            let plane = &*pinned_face_plane(doc, f, plane);
             // On a body face: follow the face as it is now, as a sketch on that face does.
             let pl = match crate::face_anchor::plane_face_anchor(plane) {
                 Some(anchor) => {
@@ -9001,6 +9003,30 @@ fn with_pinned_link_frames<'a>(
         }
     }
     Ok(std::borrow::Cow::Owned(out))
+}
+
+/// `plane` with its face attachment read through the frame `f` pinned for the face's placement
+/// or component (`Feature::link_frames`), as `f`'s links are: a later move of that placement
+/// leaves `f` where it was made, while an edit of the face within it still moves `f`.
+pub(crate) fn pinned_face_plane<'a>(doc: &Document, f: &Feature, plane: &'a PlaneRef) -> std::borrow::Cow<'a, PlaneRef> {
+    fn anchor_mut(plane: &mut PlaneRef) -> Option<&mut crate::FaceAnchor> {
+        match plane {
+            PlaneRef::Face { anchor, .. } => anchor.as_deref_mut(),
+            PlaneRef::Offset { base, .. } | PlaneRef::ThroughPoint { base, .. } | PlaneRef::AtAngle { base, .. } | PlaneRef::Flipped { base, .. } => {
+                anchor_mut(base)
+            }
+            _ => None,
+        }
+    }
+    let pin = crate::face_anchor::plane_face_anchor(plane)
+        .filter(|anchor| anchor.placement.is_none() && anchor.component != f.component)
+        .and_then(|anchor| pinned_placement(doc, f, anchor.component, &anchor.path).or_else(|| f.link_frames.get(&anchor.component).copied()));
+    let Some(pin) = pin else { return std::borrow::Cow::Borrowed(plane) };
+    let mut pinned = plane.clone();
+    if let Some(anchor) = anchor_mut(&mut pinned) {
+        anchor.placement = Some(pin);
+    }
+    std::borrow::Cow::Owned(pinned)
 }
 
 /// The frame `f` pinned for the placement `path` of `component` (the longest pinned prefix of
