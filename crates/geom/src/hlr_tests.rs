@@ -2570,11 +2570,12 @@ fn chords_only_near_each_other_still_meet_their_crossings() {
             samples: vec![(range[0], screen(range[0])), (range[1], screen(range[1]))],
             sags: vec![sag],
             splits: Vec::new(),
+            stops: Vec::new(),
         }
     };
     let mut tracks = vec![track(&arc, [0., 0.2], sag), track(&line, [0., 1.], 0.)];
     assert!(sag > 4.9 && ((a + out).dist(a) - 1.).abs() < 1e-12);
-    assert_eq!(crossings(&mut tracks, &ctx).unwrap(), 2);
+    assert_eq!(crossings(&mut tracks, &ctx, false).unwrap(), 2);
     assert!(tracks.iter().all(|t| t.splits.len() == 2), "{:?}", tracks.iter().map(|t| &t.splits).collect::<Vec<_>>());
 }
 

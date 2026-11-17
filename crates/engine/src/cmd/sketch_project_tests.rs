@@ -1959,3 +1959,92 @@ fn a_projected_placement_moved_into_another_component_stays_projected() {
         .collect();
     assert!(!points.is_empty() && points.iter().all(|p| p.x > 49.9 && p.x < 70.1), "{points:?}");
 }
+
+/// The lines of a projected body's visible edges, as sorted (start, end) pairs in sketch
+/// coordinates.
+fn visible_lines(s: &mut Session, body: &str) -> Vec<([f64; 2], [f64; 2])> {
+    let r = run(s, "sketch.project", json!({"refs": [{"body": body, "edges": "visible"}]}));
+    let ids = r["links"][0]["curves"].as_array().unwrap().clone();
+    let si = inspect(s);
+    let at = |c: &Value, k: &str| [c[k][0].as_f64().unwrap(), c[k][1].as_f64().unwrap()];
+    si["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| ids.contains(&c["id"]))
+        .map(|c| {
+            assert_eq!(c["type"], "line", "{c}");
+            let (a, b) = (at(c, "start_at"), at(c, "end_at"));
+            if a < b { (a, b) } else { (b, a) }
+        })
+        .collect()
+}
+
+fn has_line(lines: &[([f64; 2], [f64; 2])], a: [f64; 2], b: [f64; 2]) -> bool {
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs() <= 1e-9 && (p[1] - q[1]).abs() <= 1e-9;
+    lines.iter().filter(|(p, q)| (near(*p, a) && near(*q, b)) || (near(*p, b) && near(*q, a))).count() == 1
+}
+
+/// A plate with a round end seen side-on: the round end's silhouette is the cylinder's extreme
+/// generator, exactly, and the rims end on it.
+#[test]
+fn visible_edges_draw_exact_silhouettes() {
+    let mut s = Session::default();
+    let (cx, cy) = (3.688306189293, 9.130341369956);
+    run(&mut s, "solid.box", json!({"corner": [cx - 6., cy - 21., 30], "length": 12, "width": 21, "height": 1.8, "body_name": "P"}));
+    run(&mut s, "solid.cylinder", json!({"base": [cx, cy, 30], "axis": "Z", "radius": 6, "height": 1.8, "operation": "join"}));
+    run(&mut s, "sketch.create", json!({"plane": "YZ"}));
+    let lines = visible_lines(&mut s, "P");
+    let far = cy + 6.;
+    assert!(has_line(&lines, [far, 30.], [far, 31.8]), "{lines:?}");
+    for z in [30., 31.8] {
+        assert!(has_line(&lines, [cy, z], [far, z]), "{lines:?}");
+    }
+}
+
+/// A plate whose long side is split: Fusion's outline pieces end where vertices project.
+#[test]
+fn visible_edges_split_at_projected_vertices() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-9.25, -26.25, -34.8], "length": 18.5, "width": 38.25, "height": 1.8, "body_name": "P"}));
+    run(&mut s, "solid.cylinder", json!({"base": [0, 12, -34.8], "axis": "Z", "radius": 9.25, "height": 1.8, "operation": "join"}));
+    run(&mut s, "solid.split_face", json!({"faces": [[-9.25, -13, -33.9], [9.25, -13, -33.9]], "plane": "XZ"}));
+    run(&mut s, "sketch.create", json!({"plane": "YZ"}));
+    let lines = visible_lines(&mut s, "P");
+    for z in [-34.8, -33.] {
+        for (a, b) in [(-26.25, 0.), (0., 12.), (12., 21.25)] {
+            assert!(has_line(&lines, [a, z], [b, z]), "{z} {a}..{b}: {lines:?}");
+        }
+    }
+}
+
+/// A plate with two holes through it, seen side-on: the holes are hidden, so only the plate's
+/// outline comes in. The plain outline is exact too: the holes' silhouettes stand on their
+/// radius.
+#[test]
+fn visible_edges_leave_hidden_holes_out() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-10, -30, 0], "length": 20, "width": 60, "height": 4, "body_name": "P"}));
+    for y in [-15, 15] {
+        run(&mut s, "solid.hole", json!({"position": [0, y, 4], "diameter": 5, "depth": 4}));
+    }
+    run(&mut s, "sketch.create", json!({"plane": "YZ"}));
+    let lines = visible_lines(&mut s, "P");
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (a, b) in [([-30., 0.], [30., 0.]), ([-30., 4.], [30., 4.]), ([-30., 0.], [-30., 4.]), ([30., 0.], [30., 4.])] {
+        assert!(has_line(&lines, a, b), "{a:?}..{b:?}: {lines:?}");
+    }
+    let r = run(&mut s, "sketch.project", json!({"refs": [{"body": "P"}]}));
+    let ids = r["links"][0]["curves"].as_array().unwrap().clone();
+    let si = inspect(&mut s);
+    let xs: Vec<f64> = si["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| ids.contains(&c["id"]) && c["start_at"][0].as_f64().zip(c["end_at"][0].as_f64()).is_some_and(|(a, b)| (a - b).abs() <= 1e-9))
+        .filter_map(|c| c["start_at"][0].as_f64())
+        .collect();
+    for x in [-17.5, -12.5, 12.5, 17.5] {
+        assert!(xs.iter().any(|v| (v - x).abs() <= 1e-9), "{x}: {xs:?}");
+    }
+}

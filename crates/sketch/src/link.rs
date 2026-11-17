@@ -47,6 +47,9 @@ pub enum LinkSource {
     Face { body: String, at: Vec3 },
     /// A whole body: its silhouette (Project) or its section (Intersect).
     Body { body: String },
+    /// A whole body's visible edges and silhouettes, each split where a projected vertex lies
+    /// (Project only).
+    BodyEdges { body: String },
     /// A body vertex at `at`.
     Vertex { body: String, at: Vec3 },
     /// A curve of another sketch.
@@ -144,6 +147,7 @@ impl LinkSource {
             LinkSource::Edge { body, .. } => of_body("edge", body),
             LinkSource::Face { body, .. } => of_body("face", body),
             LinkSource::Body { body } => body.clone(),
+            LinkSource::BodyEdges { body } => of_body("visible edges", body),
             LinkSource::Vertex { body, .. } => of_body("vertex", body),
             LinkSource::SketchCurve { curve, .. } => format!("sketch curve {curve}"),
             LinkSource::SketchPoint { point, .. } => format!("sketch point {point}"),
@@ -167,6 +171,7 @@ impl LinkSource {
             LinkSource::Edge { body, .. }
             | LinkSource::Face { body, .. }
             | LinkSource::Body { body }
+            | LinkSource::BodyEdges { body }
             | LinkSource::Vertex { body, .. }
             | LinkSource::OnSurface { body, .. }
             | LinkSource::Iso { body, .. }

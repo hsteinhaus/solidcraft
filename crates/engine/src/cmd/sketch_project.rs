@@ -17,7 +17,7 @@ use crate::{EngineError, Result, Session};
 
 macro_rules! refs_doc {
     () => {
-        "refs: [{edge: [x,y,z], body?} | {face: [x,y,z], body?} (its edge loops) | {body: name} (silhouette) | {vertex: [x,y,z], body?} | {sketch, curve} | {sketch, point} | \"origin\" | {axis: X|Y|Z|name} | {plane: XY|XZ|YZ|name}]"
+        "refs: [{edge: [x,y,z], body?} | {face: [x,y,z], body?} (its edge loops) | {body: name, edges?: outline (default: its outline) | visible (its visible edges and silhouettes, split where vertices project)} | {vertex: [x,y,z], body?} | {sketch, curve} | {sketch, point} | \"origin\" | {axis: X|Y|Z|name} | {plane: XY|XZ|YZ|name}]"
     };
 }
 
@@ -111,7 +111,11 @@ fn source(s: &Session, v: &Value, cmd: &str) -> Result<LinkSource> {
         return Err(bad(cmd, "a sketch reference needs `curve` or `point`"));
     }
     if let Some(b) = str_(v, "body") {
-        return Ok(LinkSource::Body { body: b.to_string() });
+        return match str_(v, "edges") {
+            None | Some("outline") => Ok(LinkSource::Body { body: b.to_string() }),
+            Some("visible") => Ok(LinkSource::BodyEdges { body: b.to_string() }),
+            Some(other) => Err(bad(cmd, format!("`edges` is \"outline\" or \"visible\", not `{other}`"))),
+        };
     }
     if let Some(a) = str_(v, "axis") {
         return axis_source(s, a, cmd);
@@ -248,6 +252,7 @@ fn rename_link_body(source: &mut LinkSource, renames: &std::collections::HashMap
         LinkSource::Edge { body, .. }
         | LinkSource::Face { body, .. }
         | LinkSource::Body { body }
+        | LinkSource::BodyEdges { body }
         | LinkSource::Vertex { body, .. }
         | LinkSource::OnSurface { body, .. }
         | LinkSource::Iso { body, .. }
