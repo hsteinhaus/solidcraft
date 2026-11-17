@@ -845,3 +845,34 @@ fn a_sketch_on_a_thickened_surface_follows_the_face() {
     assert!((volume - (4800.0 + boss)).abs() < 0.05 && (min_y - (-8.0)).abs() < 1e-6, "reopened: {volume} {min_y}");
     assert_eq!(error(&cold, "Boss"), None);
 }
+
+/// An extrude from an offset start has both caps on one side of its sketch plane: they share
+/// that role, and their names are numbered (as saved designs store them), so each is also its
+/// `low` or `high` cap. A cap whose outline holds no exact sketch curve (an edge drawn as two
+/// overlapping lines, as a design imported from Fusion 360 can have) has no construction
+/// certificate: a sketch on it is attached by that exact name, and follows the offset.
+#[test]
+fn a_sketch_on_a_cap_of_an_extrude_from_an_offset_start_follows_it() {
+    let mut s = Session::default();
+    run(&mut s, "parameters.add", json!({"name": "off", "expression": "5 mm"}));
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "S"}));
+    for points in [[[0, 0], [40, 0]], [[40, 0], [40, 30]], [[40, 30], [15, 30]], [[25, 30], [0, 30]], [[0, 30], [0, 0]]] {
+        run(&mut s, "sketch.line", json!({ "points": points }));
+    }
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": 10, "start_offset": "off", "name": "Slab"}));
+    let slab = id(&s, "Slab");
+    for (name, at) in [("Top", [10.0, 10.0, 15.0]), ("Bottom", [10.0, 10.0, 5.0])] {
+        run(&mut s, "sketch.create", json!({"plane": {"face": at}, "name": name}));
+        run(&mut s, "sketch.finish", json!({}));
+    }
+    let target = |s: &Session, name: &str| match s.doc.sketch_face_attachment(id(s, name), &s.model) {
+        solidcraft_doc::FaceAttachmentStatus::Healthy { target, .. } => target.name,
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!((target(&s, "Top"), target(&s, "Bottom")), (format!("F{slab}:high"), format!("F{slab}:low")));
+    change(&mut s, "off", "8 mm");
+    let z = |s: &Session, name: &str| s.model.state().sketch(id(s, name)).unwrap().plane.origin.z;
+    assert_eq!((target(&s, "Top"), target(&s, "Bottom")), (format!("F{slab}:high"), format!("F{slab}:low")));
+    assert!((z(&s, "Top") - 18.0).abs() < 1e-9 && (z(&s, "Bottom") - 8.0).abs() < 1e-9, "{} {}", z(&s, "Top"), z(&s, "Bottom"));
+}

@@ -210,8 +210,9 @@ pub(crate) struct ProfileRoles<'a> {
     /// The region the body was built from, in the sketch's coordinates; its segments (outer loop,
     /// then holes) number [`FaceOrigin::Profile`].
     pub region: Option<&'a Region2>,
-    /// The start and end caps' roles (`None`: not known).
-    pub caps: [Option<String>; 2],
+    /// The start and end caps' roles, the first a cap's name and the rest its other names
+    /// (empty: not known).
+    pub caps: [Vec<String>; 2],
     /// A thin wall: its sides lie off the sketch curves, and are named by the curve they run
     /// beside.
     pub thin: Option<&'a ThinWallRoles>,
@@ -257,7 +258,7 @@ impl<'a> ProfileRoles<'a> {
                 for origin in &face.origins {
                     let found = match *origin {
                         FaceOrigin::Profile { segment } => curve(segment),
-                        FaceOrigin::Cap { end } => self.caps.get(usize::from(end)).cloned().flatten().into_iter().collect(),
+                        FaceOrigin::Cap { end } => self.caps.get(usize::from(end)).cloned().unwrap_or_default(),
                         _ => Vec::new(),
                     };
                     // One unknown origin leaves the face unknown: never a partial guess.
@@ -279,7 +280,7 @@ impl<'a> ProfileRoles<'a> {
     /// A body swept from a profile (revolve, sweep, loft): its sides named by the sketch curves,
     /// its caps `start` and `end`.
     pub fn swept(sketch: Option<&'a SolvedSketch>, region: Option<&'a Region2>) -> ProfileRoles<'a> {
-        ProfileRoles { sketch, region, caps: [Some("start".into()), Some("end".into())], thin: None }
+        ProfileRoles { sketch, region, caps: [vec!["start".into()], vec!["end".into()]], thin: None }
     }
 
     /// A tool built from the profile (and then moved, from `built`, when given), its faces named
@@ -522,6 +523,19 @@ pub(crate) fn extrude_cap_role(height: f64) -> String {
     } else {
         "bottom".into()
     }
+}
+
+/// The roles of an extrude's two caps at heights `a` and `b` along the sketch normal
+/// ([`extrude_cap_role`]). Caps on one side of the sketch plane (an extrude from an offset start
+/// or a From Object) share that role, so their names are numbered, which no reference keeps:
+/// each also answers to `low` or `high`, the lower or the upper cap, its own exact name.
+pub(crate) fn extrude_cap_roles(a: f64, b: f64) -> [Vec<String>; 2] {
+    let (ra, rb) = (extrude_cap_role(a), extrude_cap_role(b));
+    if ra != rb {
+        return [vec![ra], vec![rb]];
+    }
+    let (low, high) = if a <= b { ("low", "high") } else { ("high", "low") };
+    [vec![ra, low.into()], vec![rb, high.into()]]
 }
 
 /// The history over no operands of a body built and then moved (or otherwise rebuilt in place)

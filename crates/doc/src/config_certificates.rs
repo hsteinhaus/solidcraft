@@ -868,16 +868,19 @@ impl Document {
         }
         let full = names.faces.get(index)?;
         let stem = crate::naming::strip_piece(full);
-        let origin = crate::persistent_name::made_by(stem)?;
         let inverse = crate::mat_inverse(&body.source_transform)?;
         let mut candidates = vec![stem];
         if full != stem {
             candidates.push(full);
         }
+        // Another exact name of this very face (an extrude's cap that shares its role with the
+        // other cap, both on one side of the sketch plane, is also its `low` or `high` cap).
+        let synonyms = names.info.get(index).map_or(&[][..], |info| info.synonyms.as_slice());
+        candidates.extend(synonyms.iter().map(String::as_str).filter(|name| crate::naming::strip_piece(name) == *name));
         candidates.into_iter().find_map(|name| {
             let target = crate::config::ConfigFaceTarget {
                 body: body.definition_name().into(),
-                origin_feature: origin,
+                origin_feature: crate::persistent_name::made_by(name)?,
                 name: name.to_string(),
                 point: crate::apply_point(&inverse, point),
                 certificate: Some(FaceCertificate::Lineage),
