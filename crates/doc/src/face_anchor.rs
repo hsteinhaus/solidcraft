@@ -368,6 +368,7 @@ impl Document {
         let FeatureKind::Sketch { plane, .. } = &feature.kind else {
             return FaceAttachmentStatus::Fixed { plane: None };
         };
+        let plane = &*crate::eval::pinned_face_plane(self, feature, plane);
         let Some(anchor) = plane_face_anchor(plane) else {
             let path = self.first_path(feature.component);
             let unique = path.iter().all(|id| {
