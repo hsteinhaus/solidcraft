@@ -183,6 +183,13 @@ fn analytic_name(a: &Analytic) -> &'static str {
     }
 }
 
+impl Prepared {
+    /// How edge `e` of the body meets its faces.
+    pub fn edge_kind(&self, e: usize) -> Option<EdgeKind> {
+        self.edges.get(e).map(|d| d.kind)
+    }
+}
+
 pub fn prepare(b: &Brep, opts: &Options) -> Result<Prepared, HlrError> {
     prepare_cancellable(b, opts, &|| false)
 }
@@ -424,11 +431,25 @@ pub struct Options {
     pub trim_samples: usize,
     pub max_tracks: usize,
     pub max_rays: usize,
+    /// Classify pieces by rays toward the viewer. Off, every piece is visible: the projection of
+    /// every edge and silhouette, split where curves cross or end on each other.
+    pub visibility: bool,
+    /// Split each curve where another one ends on it (at a vertex, or a silhouette's end), and
+    /// keep its pieces of one visibility apart there.
+    pub split_at_ends: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { tangent_edges: true, freeform: false, trim_samples: 256, max_tracks: 200_000, max_rays: 20_000_000 }
+        Options {
+            tangent_edges: true,
+            freeform: false,
+            trim_samples: 256,
+            max_tracks: 200_000,
+            max_rays: 20_000_000,
+            visibility: true,
+            split_at_ends: false,
+        }
     }
 }
 
@@ -478,6 +499,9 @@ pub struct Piece {
     /// Largest distance between the projected curve and the chords joining `points`.
     #[serde(skip)]
     sag: f64,
+    /// The source curve's point in the middle of the piece, in the caller's frame.
+    #[serde(skip)]
+    pub mid: Vec3,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -544,6 +568,8 @@ struct Track<'a> {
     /// Per sample chord: the distance of the exact projected curve from it at its middle.
     sags: Vec<f64>,
     splits: Vec<f64>,
+    /// Splits where another curve ends on this one: pieces of one visibility stay apart there.
+    stops: Vec<f64>,
 }
 
 impl Track<'_> {
@@ -669,6 +695,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
                 samples: Vec::new(),
                 sags: Vec::new(),
                 splits: Vec::new(),
+                stops: Vec::new(),
             });
         }
         let dl = p.local_dir(view.d);
@@ -721,6 +748,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
                         samples: Vec::new(),
                         sags: Vec::new(),
                         splits: Vec::new(),
+                        stops: Vec::new(),
                     });
                 }
             }
@@ -818,7 +846,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
     }
     stats.phase_ms[0] = clock.lap();
     // 3. Crossings between projected curves (and each curve with itself).
-    stats.crossings = crossings(&mut tracks, &ctx)?;
+    stats.crossings = crossings(&mut tracks, &ctx, opts.split_at_ends)?;
     // Faces left out (freeform or with an unsupported trim) draw no silhouettes to cut at, so
     // the curves are cut where they cross each such face's screen box instead, and below a
     // piece inside a box and behind its nearest point is uncertain: it may be hidden.
@@ -893,10 +921,18 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
         let mut pieces: Vec<Piece> = Vec::new();
         for w in cuts.windows(2) {
             let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
-            for (r, vis) in classify_range(t, a, b, &ctx)? {
+            let ranges = if opts.visibility { classify_range(t, a, b, &ctx)? } else { vec![([a, b], Visibility::Visible)] };
+            for (r, vis) in ranges {
                 let vis = if vis == Visibility::Visible && in_shadow(t, r, scene, view, &shadows) { Visibility::Uncertain } else { vis };
                 match pieces.last_mut() {
-                    Some(last) if last.visibility == vis && (last.t[1] - r[0]).abs() <= 1e-12 * span.max(1e-300) => last.t[1] = r[1],
+                    Some(last)
+                        if opts.visibility
+                            && last.visibility == vis
+                            && (last.t[1] - r[0]).abs() <= 1e-12 * span.max(1e-300)
+                            && !t.stops.iter().any(|x| (x - r[0]).abs() <= 1e-10 * span) =>
+                    {
+                        last.t[1] = r[1]
+                    }
                     _ => pieces.push(Piece {
                         t: r,
                         visibility: vis,
@@ -905,6 +941,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
                         accuracy: t.acc,
                         points: Vec::new(),
                         sag: 0.,
+                        mid: Vec3::ZERO,
                     }),
                 }
             }
@@ -948,6 +985,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
             piece.geometry = geometry.into_iter().map(|g| shift_seg(g, shift)).collect();
             piece.accuracy = accuracy;
             piece.points = piece.points.iter().map(|q| shifted(*q)).collect();
+            piece.mid = p.apply(t.c3().at(0.5 * (piece.t[0] + piece.t[1]))) + origin;
         }
     }
     Ok(Drawing { lines, unsupported, stats })
@@ -1298,8 +1336,9 @@ fn piece_geometry(t: &Track, piece: &Piece, p: &Placement, view: &View) -> (Vec<
     }
 }
 
-/// Finds where projected tracks cross or touch and records the split parameters on both.
-fn crossings(tracks: &mut [Track], ctx: &Ctx) -> Result<usize, HlrError> {
+/// Finds where projected tracks cross or touch and records the split parameters on both, and
+/// with `at_ends` where one ends on another ([`Options::split_at_ends`]).
+fn crossings(tracks: &mut [Track], ctx: &Ctx, at_ends: bool) -> Result<usize, HlrError> {
     struct Seg {
         track: usize,
         i: usize,
@@ -1496,6 +1535,42 @@ fn crossings(tracks: &mut [Track], ctx: &Ctx) -> Result<usize, HlrError> {
         }
         found.extend(list);
     }
+    // A curve's end lying on another curve in space (a silhouette ending on its face's rim) splits
+    // it there, though their projections may only touch: where the rim turns away from the
+    // viewer it is tangent to the silhouette's end, and their chords need not meet.
+    let mut ends = Vec::new();
+    for (tb, t) in tracks.iter().enumerate().filter(|_| at_ends) {
+        for (end, p) in [t.samples.first(), t.samples.last()].into_iter().flatten().copied() {
+            let (x, y) = idx(p);
+            let near = (y.saturating_sub(1)..=(y + 1).min(n - 1)).flat_map(|y| (x.saturating_sub(1)..=(x + 1).min(n - 1)).map(move |x| y * n + x));
+            for s in near.filter_map(|c| grid.get(c)).flatten().filter_map(|i| segs.get(*i)).filter(|s| s.track != tb) {
+                let Some(other) = tracks.get(s.track) else { continue };
+                let (Some(a), Some(b), Some(pl)) = (other.samples.get(s.i), other.samples.get(s.i + 1), ctx.scene.get(other.placement)) else {
+                    continue;
+                };
+                // The curve's own screen box: seen edge-on, it can run past its chord's end.
+                let (lo, hi) = screen_box(other.c3(), [a.0, b.0], pl, &ctx.view);
+                if p[0] < lo[0] - tol || p[0] > hi[0] + tol || p[1] < lo[1] - tol || p[1] > hi[1] + tol {
+                    continue;
+                }
+                let (ex, ey) = (s.b[0] - s.a[0], s.b[1] - s.a[1]);
+                let f = (((p[0] - s.a[0]) * ex + (p[1] - s.a[1]) * ey) / (ex * ex + ey * ey)).clamp(0., 1.);
+                let f = if f.is_finite() { f } else { 0. };
+                let guess = sample_param(tracks, s.track, s.i, f);
+                if let Some((sa, _)) =
+                    refine_end(tracks, ctx, s.track, guess, tb, end, false).or_else(|| refine_end(tracks, ctx, s.track, guess, tb, end, true))
+                {
+                    ends.push((s.track, sa));
+                }
+            }
+        }
+    }
+    for (ta, sa) in ends {
+        if let Some(t) = tracks.get_mut(ta) {
+            t.splits.push(sa);
+            t.stops.push(sa);
+        }
+    }
     let count = found.len();
     for (ta, ia, u, tb, ib, v) in found {
         let pa = sample_param(tracks, ta, ia, u);
@@ -1527,6 +1602,9 @@ fn refine(tracks: &[Track], ctx: &Ctx, ta: usize, sa: f64, tb: usize, sb: f64) -
     if matches!(a.c3(), C3::Polyline(_)) || matches!(b.c3(), C3::Polyline(_)) {
         return (sa, sb);
     }
+    if let Some(at) = refine_end(tracks, ctx, ta, sa, tb, sb, false) {
+        return at;
+    }
     let fa = |s: f64| ctx.view.screen(pa.apply(a.c3().at(s)));
     let fb = |s: f64| ctx.view.screen(pb.apply(b.c3().at(s)));
     let da = |s: f64| ctx.view.screen(pa.apply(a.c3().d1(s)) - pa.translation);
@@ -1552,6 +1630,41 @@ fn refine(tracks: &[Track], ctx: &Ctx, ta: usize, sa: f64, tb: usize, sb: f64) -
     let ok = |x: f64, r: [f64; 2]| x.is_finite() && x >= r[0] - 1e-12 * (r[1] - r[0]) && x <= r[1] + 1e-12 * (r[1] - r[0]);
     let close = (s - sa).abs() <= 0.5 * (a.range[1] - a.range[0]) && (t - sb).abs() <= 0.5 * (b.range[1] - b.range[0]);
     if ok(s, a.range) && ok(t, b.range) && close { (s.clamp(a.range[0], a.range[1]), t.clamp(b.range[0], b.range[1])) } else { (sa, sb) }
+}
+
+/// A crossing at an end of one track whose point lies on the other curve in space too (a
+/// silhouette ending on its face's rim), or on screen only with `screen`: the other curve's
+/// parameter comes from that end point. Where the rim turns away from the viewer the screen
+/// curves are tangent, and their crossing would be found to the square root of rounding only;
+/// in space it is found exactly.
+fn refine_end(tracks: &[Track], ctx: &Ctx, ta: usize, sa: f64, tb: usize, sb: f64, screen: bool) -> Option<(f64, f64)> {
+    let end = |t: &Track, x: f64| t.range.into_iter().find(|e| (x - e).abs() <= 1e-9 * (t.range[1] - t.range[0]).abs());
+    let on = |ta: usize, sa: f64, tb: usize, sb: f64| -> Option<f64> {
+        let (a, b) = (tracks.get(ta)?, tracks.get(tb)?);
+        let (pa, pb) = (ctx.scene.get(a.placement)?, ctx.scene.get(b.placement)?);
+        let q = pa.local(pb.apply(b.c3().at(end(b, sb)?)));
+        // Points and directions compared in space, or on screen (along sight dropped).
+        let toward = pa.local_dir(ctx.view.d);
+        let drop = |v: Vec3| if screen { v - toward * v.dot(toward) } else { v };
+        let mut s = sa;
+        for _ in 0..50 {
+            let (p, d) = (drop(a.c3().at(s) - q), drop(a.c3().d1(s)));
+            let step = p.dot(d) / d.dot(d);
+            if !step.is_finite() {
+                return None;
+            }
+            s -= step;
+            if step.abs() <= 1e-15 * (1. + s.abs()) {
+                break;
+            }
+        }
+        let fits = s >= a.range[0] && s <= a.range[1] && drop(a.c3().at(s) - q).len() <= 1e-9 * ctx.scale;
+        fits.then_some(s)
+    };
+    if let Some(s) = on(ta, sa, tb, sb) {
+        return Some((s, end(tracks.get(tb)?, sb)?));
+    }
+    on(tb, sb, ta, sa).and_then(|t| Some((end(tracks.get(ta)?, sa)?, t)))
 }
 
 /// Marks hidden and uncertain pieces lying within `tol` of a visible piece of another line.

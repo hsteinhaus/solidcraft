@@ -160,6 +160,7 @@ pub(crate) fn remap_link(
         LinkSource::Edge { body, .. }
         | LinkSource::Face { body, .. }
         | LinkSource::Body { body }
+        | LinkSource::BodyEdges { body }
         | LinkSource::Vertex { body, .. }
         | LinkSource::Iso { body, .. }
         | LinkSource::Spun { body, .. } => mapped_name(body, bodies),

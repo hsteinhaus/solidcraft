@@ -72,6 +72,7 @@ fn cache_key(st: &ModelState, plane: &Plane, kind: LinkKind, src: &LinkSource) -
         LinkSource::Edge { .. }
             | LinkSource::Face { .. }
             | LinkSource::Body { .. }
+            | LinkSource::BodyEdges { .. }
             | LinkSource::Vertex { .. }
             | LinkSource::Iso { .. }
             | LinkSource::Spun { .. }
@@ -160,12 +161,15 @@ fn resolve_uncached(
                 }
             }
         }
-        LinkSource::Body { body } => {
+        LinkSource::Body { body } | LinkSource::BodyEdges { body } => {
             let b = st.body(body).ok_or_else(|| lost(&format!("body {body}")))?;
             let mesh = b.mesh();
             match kind {
                 LinkKind::Intersect => exact_cut(Some(b), &mesh, plane, None),
-                _ => silhouette(plane, &mesh, Some(&b.body)),
+                _ if matches!(src, LinkSource::BodyEdges { .. }) => exact_outline(plane, b, &mesh, true).ok_or_else(|| {
+                    DocError::Invalid(format!("the visible edges of {body} need its exact faces (planes, cylinders, cones, spheres, tori)"))
+                })?,
+                _ => exact_outline(plane, b, &mesh, false).unwrap_or_else(|| silhouette(plane, &mesh, Some(&b.body))),
             }
         }
         LinkSource::Vertex { body, at } => {
@@ -1615,6 +1619,288 @@ fn surface_facing(m: &Mesh, t: &[u32; 3], flat: Vec3) -> Vec3 {
         }
     }
     sum.normalized().unwrap_or(flat)
+}
+
+/// A body seen along the sketch normal, from its B-rep, exact (`geom::hlr`): the silhouettes of
+/// its curved faces and, with `visible`, its edges seen from the sketch's side, else those of its
+/// edges that are outline (between a face toward the sketch and one away or edge-on). Each piece
+/// is drawn once, split where an end of another lies on it; `visible` keeps the splits at the
+/// body's vertices. `None` for a mesh body, one with a face outside the exact subset (freeform)
+/// or, without `visible`, one whose outline is sampled: the mesh outline ([`silhouette`]) stands
+/// in.
+fn exact_outline(plane: &Plane, body: &crate::ModelBody, mesh: &Mesh, visible: bool) -> Option<Vec<LinkGeom>> {
+    use solidcraft_geom::hlr;
+    let record = solidcraft_kernel::brep_record(&body.body).ok()?;
+    let opts = hlr::Options { visibility: visible, split_at_ends: true, ..hlr::Options::default() };
+    let def = hlr::prepare(&record, &opts).ok()?;
+    // Screen coordinates are the sketch's: world moved by the plane's origin, read along x and y.
+    let placed =
+        hlr::Placement { body: 0, rotation: [Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.), Vec3::new(0., 0., 1.)], translation: -plane.origin };
+    let view = hlr::View { x: plane.x, y: plane.y, d: plane.y.cross(plane.x) };
+    let drawing = hlr::hidden_lines(std::slice::from_ref(&def), &[placed], &view, &opts, &|| false).ok()?;
+    if !drawing.unsupported.is_empty() {
+        return None;
+    }
+    let size = mesh.bounds().diagonal().max(1e-9);
+    // What `hlr` meets curves to.
+    let tol = size * 1e-9;
+    let faces = (!visible).then(|| Faces::new(plane, mesh, &record));
+    let outline = |edge: usize, at: Vec3| faces.as_ref().is_none_or(|faces| outline_edge(plane, mesh, body, faces, edge, at));
+    let mut out = Vec::new();
+    // Points the pieces stay split at: edges seen end-on, and with `visible` the body's vertices
+    // (those on a seam only, which is not drawn, aside).
+    let mut points = Vec::new();
+    if visible {
+        let mut uses = vec![0usize; record.vertices.len()];
+        for (e, edge) in record.edges.iter().enumerate() {
+            if def.edge_kind(e) != Some(hlr::EdgeKind::Seam) {
+                for v in edge.vertices {
+                    if let Some(n) = uses.get_mut(v as usize) {
+                        *n += 1;
+                    }
+                }
+            }
+        }
+        points.extend(
+            record.vertices.iter().zip(&uses).filter(|(_, n)| **n >= 3).map(|(v, _)| plane.to_local(Vec3::new(v.point[0], v.point[1], v.point[2]))),
+        );
+    }
+    for line in &drawing.lines {
+        // Without `visible` a piece another one covers may be the outline one of the two.
+        for piece in line.pieces.iter().filter(|p| !visible || (!p.covered && p.visibility == hlr::Visibility::Visible)) {
+            if let hlr::Source::Edge { edge, .. } = line.source
+                && !outline(edge, piece.mid + plane.origin)
+            {
+                continue;
+            }
+            // A piece seen end-on is a point.
+            let ctl: Vec<Vec2> = piece
+                .geometry
+                .iter()
+                .flat_map(|g| match *g {
+                    Seg2::Line { a, b } => vec![a, b],
+                    Seg2::Arc { center, radius, start, sweep } => {
+                        [0., 0.5, 1.].iter().map(|f| center + Vec2::new((start + sweep * f).cos(), (start + sweep * f).sin()) * radius).collect()
+                    }
+                    Seg2::Conic { a, apex, b, .. } => vec![a, apex, b],
+                    Seg2::Cubic { p0, p1, p2, p3 } => vec![p0, p1, p2, p3],
+                    Seg2::Bezier { n, p } => p.get(..=usize::from(n)).map(<[Vec2]>::to_vec).unwrap_or_default(),
+                })
+                .collect();
+            if let Some(first) = ctl.first()
+                && ctl.iter().all(|q| q.dist(*first) <= tol)
+            {
+                points.push(*first);
+                continue;
+            }
+            match piece.accuracy {
+                solidcraft_geom::section::CurveAccuracy::Analytic => out.extend(analytic_piece(&piece.geometry)?),
+                // A sampled outline (a torus's silhouette, a spline edge) is no better than the
+                // mesh's, which joins its pieces up: that one stands in.
+                _ if !visible => return None,
+                _ => {
+                    let mut pts: Vec<Vec2> =
+                        piece.geometry.iter().filter_map(|s| if let Seg2::Line { a, .. } = s { Some(*a) } else { None }).collect();
+                    pts.extend(piece.geometry.last().and_then(|s| if let Seg2::Line { b, .. } = s { Some(*b) } else { None }));
+                    fit_chain_with_arcs(&pts, Some(size * 1e-5), &mut out, true);
+                }
+            }
+        }
+    }
+    // Coincident pieces (a far edge behind a near one), once.
+    let near = |p: Vec2, q: Vec2| p.dist(q) <= tol;
+    let same = |g: &LinkGeom, h: &LinkGeom| match (g, h) {
+        (LinkGeom::Line(a, b), LinkGeom::Line(c, d)) => (near(*a, *c) && near(*b, *d)) || (near(*a, *d) && near(*b, *c)),
+        (LinkGeom::Arc { c, a, b }, LinkGeom::Arc { c: d, a: e, b: f }) => near(*c, *d) && near(*a, *e) && near(*b, *f),
+        (LinkGeom::Circle(c, r), LinkGeom::Circle(d, s)) => near(*c, *d) && (r - s).abs() <= tol,
+        (LinkGeom::Conic { a, apex, b, .. }, LinkGeom::Conic { a: c, apex: d, b: e, .. }) => {
+            near(*apex, *d) && ((near(*a, *c) && near(*b, *e)) || (near(*a, *e) && near(*b, *c)))
+        }
+        _ => false,
+    };
+    let mut once: Vec<LinkGeom> = Vec::with_capacity(out.len());
+    for g in out {
+        if !once.iter().any(|h| same(&g, h)) {
+            once.push(g);
+        }
+    }
+    Some(join_through(once, &points, tol))
+}
+
+/// What [`outline_edge`] reads, gathered once: each edge's faces, and each face's triangles and
+/// their areas' facing added up.
+struct Faces {
+    of_edge: Vec<Vec<u32>>,
+    tris: BTreeMap<u32, (f64, Vec<usize>)>,
+}
+
+impl Faces {
+    fn new(plane: &Plane, m: &Mesh, record: &solidcore_record::brep::Brep) -> Faces {
+        let mut of_edge = vec![Vec::new(); record.edges.len()];
+        for (fi, f) in record.faces.iter().enumerate() {
+            for l in &f.loops {
+                if let solidcore_record::brep::Loop::Edges { edges } = l {
+                    for u in edges {
+                        if let (Some(list), Ok(fi)) = (of_edge.get_mut(u.edge as usize), u32::try_from(fi))
+                            && !list.contains(&fi)
+                        {
+                            list.push(fi);
+                        }
+                    }
+                }
+            }
+        }
+        let mut tris: BTreeMap<u32, (f64, Vec<usize>)> = BTreeMap::new();
+        for (ti, t) in m.triangles.iter().enumerate() {
+            if let (Some(f), Some([a, b, c])) = (m.tri_face.get(ti), m.tri(t)) {
+                let e = tris.entry(*f).or_default();
+                e.0 += (b - a).cross(c - a).dot(plane.normal());
+                e.1.push(ti);
+            }
+        }
+        Faces { of_edge, tris }
+    }
+}
+
+/// Whether edge `edge` of `body` is outline at its point `at`, seen along the sketch normal: one
+/// of its faces faces the sketch there and another faces away or is edge-on, or it borders one
+/// face only and faces the sketch. A face's facing as [`silhouette`] reads it: the whole face's
+/// where it faces one way all over ([`face_facing`]), else that of its triangle nearest `at`.
+fn outline_edge(plane: &Plane, m: &Mesh, body: &crate::ModelBody, faces: &Faces, edge: usize, at: Vec3) -> bool {
+    let n = plane.normal();
+    let front = |f: u32| -> bool {
+        let Some((sum, tris)) = faces.tris.get(&f) else { return false };
+        match face_facing(&body.body, f, n, *sum) {
+            Some(Facing::Front) => true,
+            Some(Facing::Away) => false,
+            None => tris
+                .iter()
+                .filter_map(|ti| {
+                    let t = m.triangles.get(*ti)?;
+                    let [a, b, c] = m.tri(t)?;
+                    Some((closest_on_triangle(at, a, b, c).dist(at), t, (b - a).cross(c - a).normalized()?))
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .is_some_and(|(_, t, flat)| surface_facing(m, t, flat).dot(n) > 1e-6),
+        }
+    };
+    let Some(list) = faces.of_edge.get(edge) else { return false };
+    let fronts = list.iter().filter(|f| front(**f)).count();
+    match list.len() {
+        1 => fronts == 1,
+        k => fronts > 0 && fronts < k,
+    }
+}
+
+/// Pieces split at a vertex between two edges of one curve (a seam's, which is not drawn) joined
+/// again: two lines on one line, or two arcs on one circle, whose shared end no other piece
+/// reaches and no edge seen end-on projects to.
+fn join_through(mut geom: Vec<LinkGeom>, points: &[Vec2], tol: f64) -> Vec<LinkGeom> {
+    let near = |p: Vec2, q: Vec2| p.dist(q) <= tol;
+    let ends = |g: &LinkGeom| match *g {
+        LinkGeom::Line(a, b) | LinkGeom::Arc { a, b, .. } => vec![a, b],
+        LinkGeom::Conic { a, b, .. } => vec![a, b],
+        _ => Vec::new(),
+    };
+    let cross = |o: Vec2, p: Vec2, q: Vec2| (p - o).x * (q - o).y - (p - o).y * (q - o).x;
+    'scan: loop {
+        for i in 0..geom.len() {
+            for j in i + 1..geom.len() {
+                let (Some(g), Some(h)) = (geom.get(i), geom.get(j)) else { continue };
+                let joined = match (g, h) {
+                    (&LinkGeom::Line(a, b), &LinkGeom::Line(c, d)) => {
+                        let (far_g, at, far_h) = if near(b, c) {
+                            (a, b, d)
+                        } else if near(b, d) {
+                            (a, b, c)
+                        } else if near(a, c) {
+                            (b, a, d)
+                        } else if near(a, d) {
+                            (b, a, c)
+                        } else {
+                            continue;
+                        };
+                        let run = far_h - far_g;
+                        (cross(far_g, far_h, at).abs() <= tol * run.len() && (at - far_g).dot(far_h - at) > 0.)
+                            .then_some((at, LinkGeom::Line(far_g, far_h)))
+                    }
+                    (&LinkGeom::Arc { c, a, b }, &LinkGeom::Arc { c: e, a: f, b: k }) if near(c, e) && (c.dist(a) - e.dist(f)).abs() <= tol => {
+                        if near(b, f) && !near(a, k) {
+                            Some((b, LinkGeom::Arc { c, a, b: k }))
+                        } else if near(k, a) && !near(f, b) {
+                            Some((a, LinkGeom::Arc { c, a: f, b }))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let Some((at, merged)) = joined else { continue };
+                if points.iter().any(|v| near(*v, at)) || geom.iter().flat_map(ends).filter(|p| near(*p, at)).count() != 2 {
+                    continue;
+                }
+                geom.swap_remove(j);
+                if let Some(slot) = geom.get_mut(i) {
+                    *slot = merged;
+                }
+                continue 'scan;
+            }
+        }
+        return geom;
+    }
+}
+
+/// An exact piece (`hlr`'s screen geometry: a line, or conic arcs of one projected circle or
+/// ellipse) as link geometry: a line where the projection is edge-on, an arc or a circle where it
+/// is round, else its conic arcs.
+fn analytic_piece(segs: &[Seg2]) -> Option<Vec<LinkGeom>> {
+    let conics: Vec<(Vec2, Vec2, Vec2, f64)> =
+        segs.iter().filter_map(|s| if let Seg2::Conic { a, apex, b, w } = *s { Some((a, apex, b, w)) } else { None }).collect();
+    if conics.len() != segs.len() {
+        return segs.iter().map(link_geom).collect();
+    }
+    let (start, end) = (conics.first()?.0, conics.last()?.2);
+    let size = conics.iter().map(|(a, apex, b, _)| a.dist(*apex) + apex.dist(*b)).sum::<f64>();
+    let tol = 1e-9 * size.max(1.0);
+    let cross = |o: Vec2, p: Vec2, q: Vec2| (p - o).x * (q - o).y - (p - o).y * (q - o).x;
+    // Edge-on: every control point on one line, the curve running one way along it (the apex
+    // of an arc ending at its fold may stand past the end the curve turns back from).
+    let along = end - start;
+    let at = |(a, apex, b, w): &(Vec2, Vec2, Vec2, f64), t: f64| {
+        let (p, q, r) = ((1. - t) * (1. - t), 2. * w * t * (1. - t), t * t);
+        (*a * p + *apex * q + *b * r) / (p + q + r)
+    };
+    if along.len() > tol
+        && conics.iter().all(|c| {
+            let (a, apex, b, _) = c;
+            [*a, *apex, *b].iter().all(|p| cross(start, end, *p).abs() <= tol * along.len())
+                && (0..16).all(|i| (at(c, f64::from(i + 1) / 16.) - at(c, f64::from(i) / 16.)).dot(along) >= -tol * along.len())
+        })
+    {
+        return Some(vec![LinkGeom::Line(start, end)]);
+    }
+    // Round: each arc's centre (its chord's midpoint and apex give it, w = cos of half its turn)
+    // and radius the same.
+    let round: Option<Vec<(Vec2, f64)>> = conics
+        .iter()
+        .map(|(a, apex, b, w)| {
+            let mid = (*a + *b) * 0.5;
+            let c = (mid - *apex * (w * w)) / (1. - w * w);
+            let r = c.dist(*a);
+            ((c.dist(*b) - r).abs() <= tol && (c.dist(*apex) * w - r).abs() <= tol).then_some((c, r))
+        })
+        .collect();
+    if let Some(round) = round
+        && let Some(&(c, r)) = round.first()
+        && round.iter().all(|(d, s)| d.dist(c) <= tol && (s - r).abs() <= tol)
+    {
+        if start.dist(end) <= tol {
+            return Some(vec![LinkGeom::Circle(c, r)]);
+        }
+        let (a, apex, _, _) = conics.first()?;
+        return Some(vec![if cross(c, *a, *apex) > 0. { LinkGeom::Arc { c, a: start, b: end } } else { LinkGeom::Arc { c, a: end, b: start } }]);
+    }
+    segs.iter().map(link_geom).collect()
 }
 
 /// The outline of a body seen along the sketch normal: mesh edges between triangles facing the

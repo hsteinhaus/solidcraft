@@ -1725,9 +1725,13 @@ impl PlacementReads {
     fn link(&mut self, doc: &Document, st: Option<&ModelState>, source: &solidcraft_sketch::LinkSource) {
         use solidcraft_sketch::LinkSource as L;
         match source {
-            L::Edge { body, .. } | L::Face { body, .. } | L::Body { body } | L::Vertex { body, .. } | L::Iso { body, .. } | L::Spun { body, .. } => {
-                self.body(doc, st, body)
-            }
+            L::Edge { body, .. }
+            | L::Face { body, .. }
+            | L::Body { body }
+            | L::BodyEdges { body }
+            | L::Vertex { body, .. }
+            | L::Iso { body, .. }
+            | L::Spun { body, .. } => self.body(doc, st, body),
             L::SketchCurve { sketch, .. } | L::SketchPoint { sketch, .. } => self.sketch(doc, *sketch),
             // A linked design's sketch, where its occurrence places the component.
             L::LinkedSketchCurve { occurrence, .. } | L::LinkedSketchPoint { occurrence, .. } => {
