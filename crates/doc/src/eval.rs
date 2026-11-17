@@ -5280,12 +5280,7 @@ fn centered_extrude(
     }
     // The faces' roles: the sketch curve under each side, the caps by where they lie.
     let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
-    let roles = crate::lineage::ProfileRoles {
-        sketch,
-        region: Some(region),
-        caps: [Some(crate::lineage::extrude_cap_role(lo)), Some(crate::lineage::extrude_cap_role(hi))],
-        thin,
-    };
+    let roles = crate::lineage::ProfileRoles { sketch, region: Some(region), caps: crate::lineage::extrude_cap_roles(lo, hi), thin };
     // Fit cap surfaces in their own coordinates. Fitting a distant world-space
     // wire can tilt an otherwise exact planar cap through numeric cancellation.
     // A side drawn in collinear pieces is one face (#1788), and so is a side along one ellipse
@@ -5455,10 +5450,7 @@ fn feature_tools_with_constructor(
                     };
                 extrude_within_reach([base, base + sign * len])?;
                 let start_plane = ss.plane.offset(base);
-                let caps = [
-                    Some(crate::lineage::extrude_cap_role(base)),
-                    Some(crate::lineage::extrude_cap_role(if sign < 0.0 { base - len } else { base + len })),
-                ];
+                let caps = crate::lineage::extrude_cap_roles(base, if sign < 0.0 { base - len } else { base + len });
                 // How far a tool grows past its profile, at most: its sides' run over its length.
                 let growth = len * taper.tan().abs();
                 let mut notes = Vec::new();
@@ -9665,8 +9657,8 @@ fn split_by_plane_traced(input: &Traced, plane: &Plane) -> Result<Vec<Traced>> {
         let (part, tool) = kernel::half_space(&input.body, plane, positive)?;
         let Some(part) = part else { continue };
         // The box's cap in the plane: its start cap on the positive side, its end cap on the other.
-        let section = Some("section".to_string());
-        let caps = if positive { [section, None] } else { [None, section] };
+        let section = vec!["section".to_string()];
+        let caps = if positive { [section, Vec::new()] } else { [Vec::new(), section] };
         let tool = crate::lineage::ProfileRoles { sketch: None, region: None, caps, thin: None }.tool(tool, None);
         parts.push(Traced::step(part, &[input, &tool]));
     }
