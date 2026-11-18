@@ -324,50 +324,39 @@ fn join_a_floor_into_a_through_hole() {
     assert!(rel(added, PI * 400.0) < 1e-3, "{added}");
 }
 
-/// `keep_region_edges`, as Fusion 360: where three or more profiles extruded together meet on
-/// the outline between collinear lines drawn apart, the side is split there (Stativplatte). Where
-/// only two meet (pylon's Seite), on one drawn line, or within one profile (Träger): one face.
-/// Without it, collinear lines are always one face.
+/// `keep_region_edges`, as Fusion 360: lines that continue one another are one side only when
+/// their directions agree within Fusion's normal tolerance, 1e-10 (Stativplatte's sides, drawn
+/// as lines 5e-10 apart in direction, are two faces each; pylon's and Blitzplatte's collinear
+/// lines one), with one profile or several. Without it, they are one face within 1e-9.
 #[test]
-fn keep_region_edges_splits_sides_where_three_profiles_meet() {
-    // The rectangle x = ±10, y from -5 to 7; `split` draws its sides x = ±10 as two lines each,
-    // meeting at y = 0. `lines` cut it into profiles, all extruded together.
-    let build = |split: bool, lines: &[[[f64; 2]; 2]], keep: bool| {
+fn keep_region_edges_splits_sides_that_fusion_keeps_apart() {
+    // The rectangle x = ±10, y from -5 to 7, its sides x = ±10 drawn as two lines each meeting
+    // at y = 0, the upper ones leaning out by `lean` at y = 7; `divide` adds the line y = 0
+    // across it, between two profiles extruded together.
+    let build = |lean: f64, divide: bool, keep: bool| {
         let mut s = Session::default();
         run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Plate"}));
-        if split {
-            run(&mut s, "sketch.line", json!({"points": [[-10, -5], [10, -5], [10, 0], [10, 7], [-10, 7], [-10, 0]], "closed": true}));
-        } else {
-            run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -5], "p1": [10, 7]}));
-        }
-        for l in lines {
-            run(&mut s, "sketch.line", json!({"points": l}));
+        let outline = [[-10.0, -5.0], [10.0, -5.0], [10.0, 0.0], [10.0 + lean, 7.0], [-10.0 - lean, 7.0], [-10.0, 0.0]];
+        run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
+        if divide {
+            run(&mut s, "sketch.line", json!({"points": [[-10, 0], [10, 0]]}));
         }
         run(&mut s, "sketch.finish", json!({}));
-        let p = json!({"sketch": "Plate", "distance": 2, "keep_region_edges": keep});
-        run(&mut s, "solid.extrude", p);
-        assert!(rel(volume(&mut s), 20.0 * 12.0 * 2.0) < 1e-6);
+        run(&mut s, "solid.extrude", json!({"sketch": "Plate", "distance": 2, "keep_region_edges": keep}));
+        assert!(rel(volume(&mut s), (20.0 * 12.0 + 7.0 * lean) * 2.0) < 1e-6);
         let st = s.model.state();
         assert_eq!(st.bodies.len(), 1);
         let b = &st.bodies[0].body;
         assert!(b.validity().is_empty(), "{:?}", b.validity());
         (b.face_count(), b.edge_count(), b.vertex_count())
     };
-    let across = [[-10.0, 0.0], [10.0, 0.0]];
-    let slant = [[10.0, 0.0], [-10.0, -3.0]];
-    let cases: [&[[[f64; 2]; 2]]; 4] = [&[], &[across], &[[[-10.0, 3.0], [10.0, 3.0]]], &[across, slant]];
-    for split in [false, true] {
-        for lines in cases {
-            assert_eq!(build(split, lines, false), (6, 12, 8), "split {split}, lines {lines:?}");
+    // A lean of 3.5e-9 over 7 turns the upper lines by 5e-10.
+    for divide in [false, true] {
+        for lean in [0.0, 3.5e-9] {
+            assert_eq!(build(lean, divide, false), (6, 12, 8), "lean {lean}, divide {divide}");
         }
-    }
-    // Three profiles meet at (10, 0), between the two lines of the side x = 10: two faces there.
-    assert_eq!(build(true, &[across, slant], true), (7, 15, 10));
-    // ...but not on a side drawn as one line.
-    assert_eq!(build(false, &[across, slant], true), (6, 12, 8));
-    // Two profiles meeting, or lines drawn apart within one profile: one face.
-    for lines in cases.into_iter().take(3) {
-        assert_eq!(build(true, lines, true), (6, 12, 8), "lines {lines:?}");
+        assert_eq!(build(0.0, divide, true), (6, 12, 8), "divide {divide}");
+        assert_eq!(build(3.5e-9, divide, true), (8, 18, 12), "divide {divide}");
     }
 }
 

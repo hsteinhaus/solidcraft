@@ -5260,6 +5260,10 @@ fn extrude_within_reach(ends: [f64; 2]) -> Result<()> {
     }
 }
 
+/// ACIS's `resnor`, the sine below which Fusion 360 takes two directions as one (its planes as
+/// one surface).
+const FUSION_RESNOR: f64 = 1e-10;
+
 /// Construct planar caps locally before placing the completed tool.
 fn centered_extrude(
     plane: &Plane,
@@ -5268,7 +5272,7 @@ fn centered_extrude(
     end: f64,
     sketch: Option<&SolvedSketch>,
     thin: Option<&crate::lineage::ThinWallRoles>,
-    splits: Option<&[Vec2]>,
+    fusion_sides: bool,
 ) -> Result<Vec<Traced>> {
     if !plane.origin.is_finite()
         || !plane.x.is_finite()
@@ -5290,19 +5294,14 @@ fn centered_extrude(
     let one_curve = |s: &solidcore_record::Seg2, t: &solidcore_record::Seg2| {
         curves.as_ref().is_some_and(|c| c.find_free_form(s).is_some_and(|id| c.find_free_form(t).is_some_and(|other| other == id)))
     };
-    // `keep_region_edges`, as Fusion 360: where three or more profiles meet on the outline
-    // (`splits`), collinear lines are one side only when they are pieces of one drawn line.
-    // Elsewhere, and where a piece lies on no single drawn line, they join as before.
+    // `keep_region_edges`: lines that continue one another are one side only when their
+    // directions agree within Fusion 360's (ACIS) normal tolerance, `resnor`; Fusion keeps
+    // nearly collinear lines (a line not constrained collinear with the next) as two faces.
     let one_line = |s: &solidcore_record::Seg2, t: &solidcore_record::Seg2| {
-        let near = 1e-9 * (s.length() + t.length());
-        let at_split = splits.unwrap_or_default().iter().any(|p| p.dist(s.end()) <= near || p.dist(t.start()) <= near);
-        !at_split
-            || curves.as_ref().is_none_or(|c| match (c.find(s), c.find(t)) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            })
+        let (u, v) = (s.end() - s.start(), t.end() - t.start());
+        u.cross(v).abs() <= FUSION_RESNOR * u.len() * v.len()
     };
-    let bodies = if splits.is_some() {
+    let bodies = if fusion_sides {
         kernel::extrude_whole_sides_by_line(&Plane::XY, std::slice::from_ref(region), start, end, &one_curve, &one_line)?
     } else {
         kernel::extrude_whole_sides(&Plane::XY, std::slice::from_ref(region), start, end, &one_curve)?
@@ -5384,10 +5383,10 @@ fn feature_tools_with_constructor(
                 st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch} (it must come earlier in the timeline)")))?,
                 f,
             )?;
-            let (regions, splits) = match thin {
-                Some(thin) => (thin_regions(vals, &ss, thin)?, Vec::new()),
-                None if f.keep_region_edges => solidcraft_sketch::merge_regions_keeping_splits(&select_profiles(&ss, profiles)?),
-                None => (solidcraft_sketch::merge_regions(&select_profiles(&ss, profiles)?), Vec::new()),
+            let regions = match thin {
+                Some(thin) => thin_regions(vals, &ss, thin)?,
+                None if f.keep_region_edges => solidcraft_sketch::merge_regions_keeping_pieces(&select_profiles(&ss, profiles)?),
+                None => solidcraft_sketch::merge_regions(&select_profiles(&ss, profiles)?),
             };
             // A thin wall's sides are named by the curves they run beside.
             let thin_roles = match thin {
@@ -5536,9 +5535,8 @@ fn feature_tools_with_constructor(
             extrude_within_reach([lo + off, hi + off])?;
             let untrimmed = extent.to.is_none() && extent.from.is_none() && !extent.through_all;
             let mut tools = Vec::new();
-            let split_at = f.keep_region_edges.then_some(splits.as_slice());
             for r in &regions {
-                tools.extend(centered_extrude(&ss.plane, r, lo + off, hi + off, Some(&ss), thin_roles.as_ref(), split_at)?);
+                tools.extend(centered_extrude(&ss.plane, r, lo + off, hi + off, Some(&ss), thin_roles.as_ref(), f.keep_region_edges)?);
             }
             // A cut or a join by profiles apart in the sketch (the letters of a text): each tool
             // lies in the prism over its profile, so the tools are apart too. The body is then cut once by all of them, or joined to
