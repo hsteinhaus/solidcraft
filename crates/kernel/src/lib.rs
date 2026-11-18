@@ -174,7 +174,7 @@ pub use boundary_network::{BoundaryCurve, CurveSource, MAX_CHAIN_CURVES, MAX_EDG
 pub use bridge::{Frame, blend_between, bridge, chain, chain_closes, frames, frames_across, sample_grid};
 pub use build::{
     PathSeg, box_solid, canonical_revolve_axis, cylinder, extrude, extrude_tapered, extrude_tapered_between, extrude_whole_sides,
-    extrude_whole_sides_by_line, loft, loft_regions, loft_with_rails, path_polyline, planar_face_record, revolve, revolve_whole, sphere, sweep,
+    extrude_whole_sides_split, loft, loft_regions, loft_with_rails, path_polyline, planar_face_record, revolve, revolve_whole, sphere, sweep,
     sweep_with, torus,
 };
 pub use continuity::{

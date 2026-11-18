@@ -1930,8 +1930,8 @@ pub fn merge_regions(regions: &[Region2]) -> Vec<Region2> {
     merged_regions(regions, false).0
 }
 
-/// [`merge_regions`] with the outline left in the regions' pieces where the shared boundaries
-/// ended, and those points: where the outline passes from one region to the next.
+/// [`merge_regions`] with the outline left split where the shared boundaries ended (as Fusion 360
+/// keeps each region's sides), and those points, where collinear sides must stay apart.
 pub fn merge_regions_keeping_splits(regions: &[Region2]) -> (Vec<Region2>, Vec<Vec2>) {
     merged_regions(regions, true)
 }
