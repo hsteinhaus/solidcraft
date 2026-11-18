@@ -2056,3 +2056,22 @@ fn visible_edges_leave_hidden_holes_out() {
         assert!(xs.iter().any(|v| (v - x).abs() <= 1e-9), "{x}: {xs:?}");
     }
 }
+
+/// A plate with a slot through it, seen along the slot's width: the slot's ends are hidden behind
+/// the plate's side, so its vertices, though they lie on the plate's top and bottom lines, split
+/// nothing (as Fusion's).
+#[test]
+fn visible_edges_are_not_split_at_hidden_vertices() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 20, "width": 40, "height": 4, "body_name": "P"}));
+    run(&mut s, "solid.box", json!({"corner": [9, 10, 0], "length": 2, "width": 20, "height": 4, "operation": "cut"}));
+    for y in [10, 30] {
+        run(&mut s, "solid.cylinder", json!({"base": [10, y, 0], "axis": "Z", "radius": 1, "height": 4, "operation": "cut"}));
+    }
+    run(&mut s, "sketch.create", json!({"plane": "YZ"}));
+    let lines = visible_lines(&mut s, "P");
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (a, b) in [([0., 0.], [40., 0.]), ([0., 4.], [40., 4.]), ([0., 0.], [0., 4.]), ([40., 0.], [40., 4.])] {
+        assert!(has_line(&lines, a, b), "{a:?}..{b:?}: {lines:?}");
+    }
+}

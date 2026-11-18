@@ -1650,7 +1650,9 @@ fn exact_outline(plane: &Plane, body: &crate::ModelBody, mesh: &Mesh, visible: b
     let outline = |edge: usize, at: Vec3| faces.as_ref().is_none_or(|faces| outline_edge(plane, mesh, body, faces, edge, at));
     let mut out = Vec::new();
     // Points the pieces stay split at: edges seen end-on, and with `visible` the body's vertices
-    // (those on a seam only, which is not drawn, aside).
+    // that a visible edge ends at and three or more edges meet at (a seam aside, which is not
+    // drawn). A hidden vertex (a slot's end behind a wall) splits nothing it projects onto, and
+    // two edges running on through a vertex of their own are one line.
     let mut points = Vec::new();
     if visible {
         let mut uses = vec![0usize; record.vertices.len()];
@@ -1663,8 +1665,25 @@ fn exact_outline(plane: &Plane, body: &crate::ModelBody, mesh: &Mesh, visible: b
                 }
             }
         }
+        let mut seen = vec![false; record.vertices.len()];
+        for line in &drawing.lines {
+            let hlr::Source::Edge { edge, .. } = line.source else { continue };
+            let Some(e) = record.edges.get(edge) else { continue };
+            for piece in line.pieces.iter().filter(|p| p.visibility == hlr::Visibility::Visible) {
+                for (at, v) in piece.ends.iter().zip(e.vertices) {
+                    if *at && let Some(s) = seen.get_mut(v as usize) {
+                        *s = true;
+                    }
+                }
+            }
+        }
         points.extend(
-            record.vertices.iter().zip(&uses).filter(|(_, n)| **n >= 3).map(|(v, _)| plane.to_local(Vec3::new(v.point[0], v.point[1], v.point[2]))),
+            record
+                .vertices
+                .iter()
+                .zip(uses.iter().zip(&seen))
+                .filter(|(_, (n, seen))| **n >= 3 && **seen)
+                .map(|(v, _)| plane.to_local(Vec3::new(v.point[0], v.point[1], v.point[2]))),
         );
     }
     for line in &drawing.lines {
