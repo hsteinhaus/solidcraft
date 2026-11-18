@@ -1622,7 +1622,7 @@ fn surface_facing(m: &Mesh, t: &[u32; 3], flat: Vec3) -> Vec3 {
 }
 
 /// A body seen along the sketch normal, from its B-rep, exact (`geom::hlr`): the silhouettes of
-/// its curved faces and, with `visible`, its edges seen from the sketch's side, else those of its
+/// its curved faces and, with `visible`, its sharp edges seen from the sketch's side, else those of its
 /// edges that are outline (between a face toward the sketch and one away or edge-on). Each piece
 /// is drawn once, split where an end of another lies on it; `visible` keeps the splits at the
 /// body's vertices. `None` for a mesh body, one with a face outside the exact subset (freeform)
@@ -1631,7 +1631,9 @@ fn surface_facing(m: &Mesh, t: &[u32; 3], flat: Vec3) -> Vec3 {
 fn exact_outline(plane: &Plane, body: &crate::ModelBody, mesh: &Mesh, visible: bool) -> Option<Vec<LinkGeom>> {
     use solidcraft_geom::hlr;
     let record = solidcraft_kernel::brep_record(&body.body).ok()?;
-    let opts = hlr::Options { visibility: visible, split_at_ends: true, ..hlr::Options::default() };
+    // Seen as Fusion projects a body, an edge between faces meeting smoothly is not drawn; the
+    // edges it ends stay split there.
+    let opts = hlr::Options { visibility: visible, split_at_ends: true, tangent_edges: !visible, ..hlr::Options::default() };
     let def = hlr::prepare(&record, &opts).ok()?;
     // Screen coordinates are the sketch's: world moved by the plane's origin, read along x and y.
     let placed =

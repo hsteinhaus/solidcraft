@@ -172,6 +172,22 @@ fn same_analytic(a: &Analytic, b: &Analytic, tol: f64) -> bool {
     }
 }
 
+/// The normal (either side) of a recognised quadric or torus at its point `m`; `None` for a plane
+/// (its chart's is exact) or any other surface.
+fn analytic_normal(an: &Analytic, m: Vec3) -> Option<Vec3> {
+    let radial = |p: Vec3, a: Vec3| {
+        let w = m - p;
+        w - a * w.dot(a)
+    };
+    match *an {
+        Analytic::Cylinder { p, a, .. } => radial(p, a).normalized(),
+        Analytic::Cone { apex, a, half } => Some(radial(apex, a).normalized()? * half.cos() - a * half.sin()),
+        Analytic::Sphere { c, .. } => (m - c).normalized(),
+        Analytic::Torus { c, a, major, .. } => (m - (c + radial(c, a).normalized()? * major)).normalized(),
+        Analytic::Plane | Analytic::Other => None,
+    }
+}
+
 fn analytic_name(a: &Analytic) -> &'static str {
     match a {
         Analytic::Plane => "plane",
@@ -327,7 +343,13 @@ pub fn prepare_cancellable(b: &Brep, opts: &Options, cancel: &dyn Fn() -> bool) 
             let [t0, t1] = c.domain();
             let normals_parallel = [0.25, 0.5, 0.75].iter().all(|k| {
                 let m = c.at(t0 + (t1 - t0) * k);
-                let n = |f: usize| faces.get(f).and_then(|fd: &FaceData| fd.surface.inverse(m, None).and_then(|uv| fd.surface.normal(uv)));
+                // A recognised surface's own normal: a chart's inversion near its boundary can be
+                // off by 1e-6 of a turn, enough to call a tangent edge sharp.
+                let n = |f: usize| {
+                    faces.get(f).and_then(|fd: &FaceData| {
+                        analytic_normal(&fd.analytic, m).or_else(|| fd.surface.inverse(m, None).and_then(|uv| fd.surface.normal(uv)))
+                    })
+                };
                 n(*f1).zip(n(*f2)).is_some_and(|(a, b)| a.cross(b).len() < 1e-6)
             });
             let same_surface = match (faces.get(*f1).map(|f: &FaceData| f.analytic), faces.get(*f2).map(|f: &FaceData| f.analytic)) {
