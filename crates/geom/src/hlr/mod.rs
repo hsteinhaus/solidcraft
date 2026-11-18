@@ -524,6 +524,9 @@ pub struct Piece {
     /// The source curve's point in the middle of the piece, in the caller's frame.
     #[serde(skip)]
     pub mid: Vec3,
+    /// Whether the piece starts at its curve's start, and ends at its end (an edge's vertices).
+    #[serde(skip)]
+    pub ends: [bool; 2],
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -964,6 +967,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
                         points: Vec::new(),
                         sag: 0.,
                         mid: Vec3::ZERO,
+                        ends: [false; 2],
                     }),
                 }
             }
@@ -1008,6 +1012,7 @@ pub fn hidden_lines(defs: &[Prepared], scene: &[Placement], view: &View, opts: &
             piece.accuracy = accuracy;
             piece.points = piece.points.iter().map(|q| shifted(*q)).collect();
             piece.mid = p.apply(t.c3().at(0.5 * (piece.t[0] + piece.t[1]))) + origin;
+            piece.ends = [piece.t[0] == t.range[0], piece.t[1] == t.range[1]];
         }
     }
     Ok(Drawing { lines, unsupported, stats })
