@@ -1931,8 +1931,7 @@ pub fn merge_regions(regions: &[Region2]) -> Vec<Region2> {
 }
 
 /// [`merge_regions`] with the outline left in the regions' pieces where the shared boundaries
-/// ended, and the points of the outline where two or more shared boundaries end: where three or
-/// more of the regions meet (Fusion 360 splits an extrude's sides there).
+/// ended, and those points: where the outline passes from one region to the next.
 pub fn merge_regions_keeping_splits(regions: &[Region2]) -> (Vec<Region2>, Vec<Vec2>) {
     merged_regions(regions, true)
 }
@@ -2046,13 +2045,12 @@ fn merged_regions(regions: &[Region2], keep_splits: bool) -> (Vec<Region2>, Vec<
     if out.is_empty() {
         return (regions.to_vec(), Vec::new());
     }
-    // The split points left on the outline: the loops' own corners where two or more shared
-    // boundaries ended. Each shared boundary left two dropped pieces ending there, one per region.
+    // The split points left on the outline: the loops' own corners where shared boundaries ended.
     let mut splits: Vec<Vec2> = Vec::new();
     if keep_splits {
         let corners = out.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes)).flat_map(|l| l.segs.iter().map(Seg2::start));
         for c in corners {
-            if ends.iter().filter(|e| e.dist(c) <= tol).count() >= 4 && !splits.contains(&c) {
+            if ends.iter().any(|e| e.dist(c) <= tol) && !splits.contains(&c) {
                 splits.push(c);
             }
         }
