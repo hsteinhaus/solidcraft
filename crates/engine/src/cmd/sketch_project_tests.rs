@@ -2000,6 +2000,8 @@ fn visible_edges_draw_exact_silhouettes() {
     for z in [30., 31.8] {
         assert!(has_line(&lines, [cy, z], [far, z]), "{lines:?}");
     }
+    // The sides run into the round end tangentially: no line there, as in Fusion.
+    assert!(!has_line(&lines, [cy, 30.], [cy, 31.8]), "{lines:?}");
 }
 
 /// A plate whose long side is split: Fusion's outline pieces end where vertices project.
@@ -2015,6 +2017,12 @@ fn visible_edges_split_at_projected_vertices() {
         for (a, b) in [(-26.25, 0.), (0., 12.), (12., 21.25)] {
             assert!(has_line(&lines, [a, z], [b, z]), "{z} {a}..{b}: {lines:?}");
         }
+    }
+    // As Fusion's: the edges between faces meeting smoothly (the split at y = 0, the plate's sides
+    // running into its round end at y = 12) are not drawn, only the ends.
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    for y in [-26.25, 21.25] {
+        assert!(has_line(&lines, [y, -34.8], [y, -33.]), "{y}: {lines:?}");
     }
 }
 
