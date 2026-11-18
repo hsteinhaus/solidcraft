@@ -31,7 +31,6 @@ fn schemas_and_the_key_check_agree() {
             "face_body",
             "faces",
             "from",
-            "keep_region_edges",
             "name",
             "operation",
             "participants",

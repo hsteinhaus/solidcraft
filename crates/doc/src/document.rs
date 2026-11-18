@@ -3105,11 +3105,6 @@ pub struct Feature {
     /// placements now (or a recorded body transfer's). `None` reads the placements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_frame: Option<crate::Mat>,
-    /// An extrude of several adjacent profiles keeps each profile's sides as their own faces,
-    /// split where the profiles' shared boundaries meet the outline, as Fusion 360 does; unset,
-    /// collinear sides there are one face.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub keep_region_edges: bool,
     #[serde(flatten)]
     pub kind: FeatureKind,
 }
@@ -4297,7 +4292,6 @@ impl Document {
             link_placement_frames: Vec::new(),
             touching: Touching::Separate,
             profile_frame: None,
-            keep_region_edges: false,
             kind,
         };
         self.place_feature(f);

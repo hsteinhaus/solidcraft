@@ -1927,16 +1927,6 @@ fn same_region(a: &Region2, b: &Region2, tol: f64) -> bool {
 /// Union of regions that touch along shared boundary segments (one extrude of several adjacent
 /// profiles makes one body). Disjoint regions stay separate.
 pub fn merge_regions(regions: &[Region2]) -> Vec<Region2> {
-    merged_regions(regions, false).0
-}
-
-/// [`merge_regions`] with the outline left split where the shared boundaries ended (as Fusion 360
-/// keeps each region's sides), and those points, where collinear sides must stay apart.
-pub fn merge_regions_keeping_splits(regions: &[Region2]) -> (Vec<Region2>, Vec<Vec2>) {
-    merged_regions(regions, true)
-}
-
-fn merged_regions(regions: &[Region2], keep_splits: bool) -> (Vec<Region2>, Vec<Vec2>) {
     // A region drawn again on top of another is one region (#5543): a circle drawn twice at one
     // place is two profiles, and extruded as two coincident tools a cut through a grid of holes
     // with four such circles retried with the tool nudged and took fifty times as long.
@@ -1952,7 +1942,7 @@ fn merged_regions(regions: &[Region2], keep_splits: bool) -> (Vec<Region2>, Vec<
         }
     }
     if segs.len() > MAX_EDGES {
-        return (regions.to_vec(), Vec::new());
+        return regions.to_vec();
     }
     // Drop pairs that run against each other (shared boundaries).
     let mut alive = vec![true; segs.len()];
@@ -1974,13 +1964,12 @@ fn merged_regions(regions: &[Region2], keep_splits: bool) -> (Vec<Region2>, Vec<
         }
     }
     if !shared {
-        return (regions.to_vec(), Vec::new());
+        return regions.to_vec();
     }
     // Where the shared boundaries ended, the outline is left split in two: the lines on either
     // side are one edge again (else they make split faces and vertices that booleans trip on).
     let ends: Vec<Vec2> = segs.iter().zip(&alive).filter(|(_, a)| !**a).flat_map(|(s, _)| [s.start(), s.end()]).collect();
     let rejoin = |s: &Seg2, t: &Seg2| match (*s, *t) {
-        _ if keep_splits => false,
         (Seg2::Line { a, b }, Seg2::Line { a: b2, b: c }) => {
             b.dist(b2) <= tol
                 && ends.iter().any(|e| e.dist(b) <= tol)
@@ -2042,20 +2031,7 @@ fn merged_regions(regions: &[Region2], keep_splits: bool) -> (Vec<Region2>, Vec<
             r.holes.push(h.clone());
         }
     }
-    if out.is_empty() {
-        return (regions.to_vec(), Vec::new());
-    }
-    // The split points left on the outline: the loops' own corners where shared boundaries ended.
-    let mut splits: Vec<Vec2> = Vec::new();
-    if keep_splits {
-        let corners = out.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes)).flat_map(|l| l.segs.iter().map(Seg2::start));
-        for c in corners {
-            if ends.iter().any(|e| e.dist(c) <= tol) && !splits.contains(&c) {
-                splits.push(c);
-            }
-        }
-    }
-    (out, splits)
+    if out.is_empty() { regions.to_vec() } else { out }
 }
 
 #[cfg(test)]

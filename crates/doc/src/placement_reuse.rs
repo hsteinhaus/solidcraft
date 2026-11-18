@@ -221,7 +221,6 @@ fn same_feature(a: &Feature, b: &Feature) -> bool {
         link_placement_frames,
         link_faces,
         profile_frame,
-        keep_region_edges,
         kind,
     } = a;
     *id == b.id
@@ -242,7 +241,6 @@ fn same_feature(a: &Feature, b: &Feature) -> bool {
         && *link_placement_frames == b.link_placement_frames
         && *link_faces == b.link_faces
         && *profile_frame == b.profile_frame
-        && *keep_region_edges == b.keep_region_edges
         && match (kind, &b.kind) {
             (FeatureKind::MeshImport { file: a, meshes }, FeatureKind::MeshImport { file: b, meshes: other }) => {
                 a == b
